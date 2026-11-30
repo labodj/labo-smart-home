@@ -15,8 +15,8 @@ package provides the `lsh-stack` command.
 
 After `new`, `status` lists the two source TOMLs and may say that generated files are
 incomplete. Its next action is `setup`. Setup installs the core generator, generates and
-validates the installation, then builds the selected controllers and default bridge.
-With the default device `panel`, look for:
+validates the installation, then builds the selected controllers and each bridge profile
+assigned to them. With the default device `panel`, look for:
 
 | Artifact                                  | Location                                         |
 | ----------------------------------------- | ------------------------------------------------ |
@@ -24,7 +24,7 @@ With the default device `panel`, look for:
 | Bridge firmware                           | `bridge/.pio/build/bridge_littlefs/firmware.bin` |
 | Deployment instructions for these devices | `generated/README.generated.md`                  |
 
-The stack starter currently requests `labodj/lsh-core @ ^4.0.2`. PlatformIO can also use
+The stack starter currently requests `labodj/lsh-core @ ^4.0.3`. PlatformIO can also use
 the installation managed by VS Code. If a build fails, correct the first reported error
 and rerun `python lsh-stack.pyz setup`.
 
@@ -61,14 +61,16 @@ Run `python lsh-stack.pyz setup` again after editing. Use
 1. Check the board, pin assignments and UART levels against the
    [hardware overview](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface). The
    reference pair uses a Controllino Maxi and an ESP32 DevKit.
-2. Follow the USB instructions in `generated/README.generated.md` for the chosen device
-   and port. Provision the bridge's Wi-Fi and broker settings using the
-   [bridge setup guide](https://github.com/labodj/lsh-bridge). The first physical
-   milestone is the bridge joining your broker.
-3. Observe the default topics below in an MQTT client. Use the device ID configured for
-   Homie and the LSH device name for the respective topics. In this example both are
-   `panel`. The root is `homie/`, the Homie version is 5 and the composer's
-   `mqtt.homie_base_path` is **`homie/5/`**.
+2. Follow the USB instructions in `generated/README.generated.md` for that device and
+   port. On first boot, connect to the bridge's `LaboSmartHome-<hardware ID>` Wi-Fi
+   network and open `http://192.168.123.1/`. Enter the installation Wi-Fi and MQTT
+   broker settings. Set **Device ID** to the controller's public name, `panel` in the
+   starter. Save and reconnect your computer to its usual Wi-Fi.
+   [Homie configuration portal](https://github.com/labodj/homie-esp8266/blob/develop/docs/advanced-usage/ui-bundle.md).
+3. Subscribe to the topics below. With the starter, press `wall_button` once. The
+   controller toggles relay `light` locally. With only that relay configured, a decoded
+   state payload with `s: [1]` shows it on and `s: [0]` shows it off. The Homie root is
+   `homie/` and the composer's `mqtt.homie_base_path` is `homie/5/`.
 
 | What to observe                        | Expected evidence                                                                                                  |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |

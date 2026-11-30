@@ -21,10 +21,11 @@ from .render_common import (
     bridge_profiles_for_device,
     bridge_usb_upload_env,
     core_build_env,
+    core_device_keys,
     default_bridge_profile,
     default_core_profile,
-    device_names,
     json_object,
+    mqtt_device_name,
     profile_key,
 )
 
@@ -56,7 +57,7 @@ class StackBuildPlan:
 
 def stack_build_plan(config: StackConfig, stack: JsonObject) -> StackBuildPlan:
     """Return shared PlatformIO profile and environment names for a stack."""
-    core_device_names = tuple(device_names(stack))
+    core_device_names = tuple(core_device_keys(stack))
     bridge_device_names = tuple(bridge_devices(stack))
     controller_profiles = config.platformio.core_profiles
     firmware_profiles = config.platformio.bridge_profiles
@@ -122,9 +123,11 @@ def render_deploy_plan(
         profile_plan[profile_key(profile)] = _bridge_profile_plan(
             config=config,
             bridge_project=bridge_project,
-            devices=[
-                d for d in plan.bridge_devices if profile in bridge_profiles_for_device(config, d)
-            ],
+            devices={
+                key: mqtt_device_name(stack, key)
+                for key in plan.bridge_devices
+                if profile in bridge_profiles_for_device(config, key)
+            },
             profile=profile,
             bridge_ota=bridge_ota,
         )
@@ -140,25 +143,21 @@ def render_deploy_plan(
     for device in plan.bridge_devices:
         device_profile = bridge_profiles_for_device(config, device)[0]
         usb_target = bridge_usb_target(config, bridge_project, device, device_profile)
-        ota_command = bridge_ota_command(
-            config,
-            device,
-            "$SOURCE",
-            bridge_ota,
+        ota_command = (
+            bridge_ota_command(config, mqtt_device_name(stack, device), "$SOURCE", bridge_ota)
+            if device_profile.ota
+            else None
         )
+        use_ota = config.deploy.bridge.default_method == "ota" and ota_command is not None
         bridge_plan[device] = {
             "profile": device_profile.name,
             "buildEnv": bridge_build_env(config, device_profile),
-            "defaultMethod": config.deploy.bridge.default_method,
-            "defaultUploadCommand": (
-                ota_command
-                if config.deploy.bridge.default_method == "ota" and ota_command is not None
-                else usb_target["command"]
-            ),
+            "defaultMethod": "ota" if use_ota else "usb",
+            "defaultUploadCommand": ota_command if use_ota else usb_target["command"],
             "usbUploadEnv": usb_target["env"],
             "usbUploadCommand": usb_target["command"],
             "usbPort": usb_target["uploadPort"],
-            "otaTarget": f"lsh_ota_{device}",
+            "otaTarget": f"lsh_ota_{device}" if ota_command else None,
             "otaCommand": ota_command,
         }
 
@@ -209,11 +208,10 @@ def bridge_usb_target(
 ) -> JsonObject:
     """Return the PlatformIO target data for one bridge USB upload."""
     usb_port = bridge_usb_port(config, device)
-    env_name = (
-        bridge_usb_upload_env(config, profile, device)
-        if usb_port is not None
-        else bridge_build_env(config, profile)
-    )
+    if usb_port is None:
+        # A profile upload may autodetect a port, but it cannot identify this device.
+        return {"env": None, "uploadPort": None, "command": None}
+    env_name = bridge_usb_upload_env(config, profile, device)
     return {
         "env": env_name,
         "uploadPort": usb_port,
@@ -261,28 +259,6 @@ def bridge_ota_template(
         bridge_ota,
         python_command="{python}",
     )
-
-
-def bridge_ota_commands(
-    config: StackConfig,
-    devices: list[str],
-    firmware: str,
-    bridge_ota: BridgeOtaArtifacts | None = None,
-) -> list[str]:
-    """Return the command list needed to OTA-upload a device set."""
-    if not devices:
-        return []
-    commands: list[str] = []
-    for device in devices:
-        device_command = bridge_ota_command(
-            config,
-            device,
-            firmware,
-            bridge_ota,
-        )
-        if device_command is not None:
-            commands.append(device_command)
-    return commands
 
 
 def uses_generated_bridge_ota_script(config: StackConfig) -> bool:
@@ -343,33 +319,19 @@ def _bridge_profile_plan(
     *,
     config: StackConfig,
     bridge_project: str,
-    devices: list[str],
+    devices: dict[str, str],
     profile: BridgeProfileSettings,
     bridge_ota: BridgeOtaArtifacts | None,
 ) -> JsonObject:
     build_env = bridge_build_env(config, profile)
-    ota_targets = {
-        device: {
-            "target": f"lsh_ota_{device}",
-            "command": command,
-        }
-        for device in devices
-        if (
-            command := bridge_ota_command(
-                config,
-                device,
-                "$SOURCE",
-                bridge_ota,
-            )
-        )
-        is not None
-    }
-    ota_all_commands = bridge_ota_commands(
-        config,
-        devices,
-        "$SOURCE",
-        bridge_ota,
-    )
+    ota_targets = {}
+    ota_all_commands = []
+    if profile.ota:
+        for key, mqtt_name in devices.items():
+            command = bridge_ota_command(config, mqtt_name, "$SOURCE", bridge_ota)
+            if command is not None:
+                ota_targets[key] = {"target": f"lsh_ota_{key}", "command": command}
+                ota_all_commands.append(command)
     return {
         "buildEnv": build_env,
         "baseEnv": profile.base_env,
@@ -380,12 +342,10 @@ def _bridge_profile_plan(
         "usbTargets": {
             device: bridge_usb_target(config, bridge_project, device, profile) for device in devices
         },
-        "otaTargets": ota_targets if profile.ota else {},
-        "otaAllTarget": "lsh_ota_all" if profile.ota and ota_all_commands else None,
-        "otaAllCommand": " && ".join(ota_all_commands)
-        if profile.ota and ota_all_commands
-        else None,
-        "otaAllCommands": ota_all_commands if profile.ota else [],
+        "otaTargets": ota_targets,
+        "otaAllTarget": "lsh_ota_all" if ota_all_commands else None,
+        "otaAllCommand": " && ".join(ota_all_commands) if ota_all_commands else None,
+        "otaAllCommands": ota_all_commands,
     }
 
 
@@ -407,7 +367,7 @@ def _bridge_mqtt_ota_command(
         # generated config file, so users can see exactly which broker/topic defaults
         # are used by PlatformIO and deploy-plan entries.
         _extend_option(args, "--config", _bridge_ota_config_command_path(config, bridge_ota.config))
-    _extend_raw_option(args, "--device-id", device)
+    args.append(f"--device-id={device}")
     args.append(firmware)
     return " ".join(args)
 
@@ -420,10 +380,6 @@ def _extend_option(args: list[str], option: str, value: str | None) -> None:
     if value is None:
         return
     args.extend([option, _quote_command_arg(value)])
-
-
-def _extend_raw_option(args: list[str], option: str, value: str) -> None:
-    args.extend([option, value])
 
 
 def _quote_command_arg(value: str) -> str:

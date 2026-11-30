@@ -89,17 +89,20 @@ def _make_ota_target(device: str):
 
 
 def _lsh_ota_all_target(*_args, **_kwargs) -> None:
-    _run_ota(ota_devices)
+    _run_ota(list(ota_devices.values()))
 
 
-ota_devices = _items(\"custom_lsh_stack_ota_devices\")
+ota_devices = {}
+for entry in _items("custom_lsh_stack_ota_devices"):
+    key, _, mqtt_id = entry.partition("=")
+    ota_devices[key] = mqtt_id or key
 
 if ota_devices:
-    for device_id in ota_devices:
+    for device_id, mqtt_id in ota_devices.items():
         env.AddCustomTarget(
             f\"lsh_ota_{device_id}\",
             None,
-            _make_ota_target(device_id),
+            _make_ota_target(mqtt_id),
             title=f\"LSH OTA {device_id}\",
             description=f\"Build this bridge firmware and OTA-upload it to {device_id}.\",
         )

@@ -9,6 +9,11 @@ from .models import StackConfig
 from .paths import display_path, path_from
 
 
+def device_arguments(device: str, *options: str) -> tuple[str, ...]:
+    """Place option-like device keys after argparse's end-of-options marker."""
+    return (*options, "--", device) if device.startswith("-") else (device, *options)
+
+
 def stack_command(
     command: str,
     config: StackConfig | None = None,

@@ -4,20 +4,35 @@ Labo Smart Home (`LSH`) is a wired, local-first home automation stack for instal
 where wall buttons, relays, and indicator LEDs need to remain responsive, predictable,
 and under local control.
 
-The project grew out of a home installation that began during a renovation and kept
-evolving afterward. The core design goal has not changed: keep the wired controls
-dependable, then expose their state and commands cleanly through MQTT/Homie and the
-orchestration layer instead of hiding the system inside a single opaque box.
+[![Inside the reference panel, with the Controllino Maxi and its ESP32 bridge](./assets/photos/current-panel-preview.jpg)](./assets/photos/current-panel-overview.jpg)
 
-The current reference installation uses **six Controllino Maxi PLCs**, each paired with
-an **ESP32 Wi-Fi bridge**. The PLCs handle physical I/O and local behavior. The bridges
-publish controller state over **MQTT** using the **Homie** device model. The
-orchestration layer can run in **Node-RED** or as a headless **Node.js coordinator**.
+Press a wall button and the controller switches its relay locally. The ESP32 publishes
+the new state over MQTT. In the starter, the button is `wall_button` and the relay is
+`light`.
 
-This repository is the public entry point for LSH. It shows how the pieces fit together,
-where each component lives, which docs to read next, and now also hosts the stack
-composer that turns controller contracts into bridge firmware fragments, coordinator
-configuration and Node-RED node settings.
+- [Try a simulated button press without hardware](#try-it-without-hardware)
+- [Connect your first controller and bridge](./GETTING_STARTED.md)
+
+## Try it without hardware
+
+Install a current Node.js LTS release with npm. Download and unpack the
+[project ZIP](https://github.com/labodj/labo-smart-home/archive/refs/heads/main.zip) or
+use your existing checkout. Open a terminal in the folder containing `package.json` and
+run:
+
+```bash
+npm ci
+npm run demo
+```
+
+The demo feeds the published coordinator the same messages a bridge would send after a
+local button press. It runs entirely on your computer. Look for:
+
+```text
+panel/light OFF
+Simulated press of panel/wall_button
+panel/light ON
+```
 
 ## Quick Start
 
@@ -26,7 +41,7 @@ not require `uv`. Firmware compilation also needs
 [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/).
 
 Download the latest single-file launcher using only Python, create an installation and
-verify every generated controller plus the default bridge firmware:
+build every selected controller and the bridge profiles assigned to them:
 
 ```bash
 python -c "from urllib.request import urlretrieve; urlretrieve('https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz', 'lsh-stack.pyz')"
@@ -35,10 +50,6 @@ cd my-lsh-installation
 python lsh-stack.pyz status
 python lsh-stack.pyz setup
 ```
-
-If you downloaded v0.4.2, `new` suggests `setup` immediately. You can run `status` first
-as shown above. Run `python lsh-stack.pyz --version` to identify your launcher.
-[Guide shipped with v0.4.2](https://github.com/labodj/labo-smart-home/blob/v0.4.2/README.md).
 
 On Windows, use `py` instead of `python` when that is the configured launcher. `setup`
 stops with a concrete error if PlatformIO is unavailable or any firmware fails to build;
@@ -88,41 +99,10 @@ planning, firmware builds, MQTT services, and gradual integration.
 
 ## Current Installation
 
-The photo below shows the current panel layout: a Controllino Maxi paired with an
-internal ESP32 bridge, a dedicated controller-to-bridge link, and external USB service
-leads kept available for firmware maintenance.
-
-<p>
-  <img
-    src="./assets/photos/current-panel-overview.jpg"
-    alt="Current panel with Controllino Maxi and ESP32 bridge"
-    width="58%"
-  >
-</p>
-
-The early photos show how the project started: cable runs, controller bring-up and panel
-work during the house renovation.
-
-<table>
-  <tr>
-    <td width="50%">
-      <img
-        src="./assets/photos/early-build-cable-bundle.jpg"
-        alt="Early 2019 wiring stage with cable bundle and controller boards"
-      >
-    </td>
-    <td width="50%">
-      <img
-        src="./assets/photos/early-build-controllino-closeup.jpg"
-        alt="Early Controllino installation close-up inside wall box"
-      >
-    </td>
-  </tr>
-  <tr>
-    <td>Early wiring while bringing multiple cable runs into the system.</td>
-    <td>One of the first Controllino-based installations during integration.</td>
-  </tr>
-</table>
+The reference installation pairs six Controllino Maxi PLCs with six ESP32 bridges.
+[See the panel at full resolution](./assets/photos/current-panel-overview.jpg), or
+explore the original [wiring](./assets/photos/early-build-cable-bundle.jpg) and
+[controller installation](./assets/photos/early-build-controllino-closeup.jpg).
 
 For details on power, UART, level shifting, and panel serviceability, read
 [HARDWARE_OVERVIEW.md](./HARDWARE_OVERVIEW.md).

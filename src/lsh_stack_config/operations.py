@@ -18,7 +18,7 @@ from .deploy import bridge_usb_port, stack_build_plan
 from .errors import StackConfigError
 from .models import BridgeProfileSettings, JsonObject, StackConfig
 from .render import write_output_tree
-from .render_common import bridge_build_env, bridge_profiles_for_device
+from .render_common import bridge_build_env, bridge_profiles_for_device, mqtt_device_name
 
 
 def select_bridge_profile(
@@ -219,11 +219,12 @@ def _diagnose(
             "run",
             "--script",
             str(tool),
-            *devices,
             "--config",
             str(settings),
             "--duration",
             str(args.duration if args.duration is not None else 30),
+            "--",
+            *(mqtt_device_name(stack, key) for key in devices),
         ],
         dry_run=args.dry_run,
         env=env,

@@ -14,8 +14,9 @@
     "test:py": "uv run pytest",
     "smoke:firmware": "./scripts/build_and_smoke_zipapp.sh",
     "check:py": "npm run format:py:check && npm run lint:py && npm run typecheck && npm run test:py",
-    "check": "npm run format:check && npm run lint:md && npm run check:py",
-    "fix": "npm run format && npm run lint:md:fix && npm run lint:py:fix"
+    "check": "npm run format:check && npm run lint:md && npm run check:py && npm run demo",
+    "fix": "npm run format && npm run lint:md:fix && npm run lint:py:fix",
+    "demo": "node examples/demo.mjs"
   },
   "overrides": {
     "markdownlint-cli2": {
@@ -26,6 +27,7 @@
     }
   },
   "devDependencies": {
+    "labo-smart-home-coordinator": "^1.2.4",
     "markdownlint-cli2": "^0.24.0",
     "prettier": "^3.9.10"
   }

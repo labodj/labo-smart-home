@@ -376,7 +376,12 @@ short environment name, such as `core_j1`. Other profiles append their name, suc
 The bridge config uses the maximum required stack limits for `CONFIG_MAX_*` defines,
 such as actuators, buttons, indicators when present and name length. That means
 `bridge_littlefs` can serve `c1`, `j1` and `j2` when all three use that hardware
-profile. Each device name selects an upload endpoint. The profile selects the image.
+profile. The TOML table key selects the controller build and the bridge target in the
+launcher. The device's public `name` selects its MQTT endpoint. For example, with
+`[devices.panel]` and `name = "hall"`, build `core_panel`, run `ota panel`, and set the
+bridge's Homie Device ID to `hall`. The coordinator subscribes to `homie/5/hall/$state`.
+The public name must fit the Homie device ID field (up to 32 lowercase letters, digits
+or hyphens). The assigned profile selects the image.
 
 Use bridge profiles for firmware variants:
 
@@ -552,7 +557,11 @@ usb_port = "/dev/ttyUSB0"
 
 With a `usb_port` or `usb_port_template`, the generator adds explicit USB upload
 environments such as `bridge_littlefs_usb_j1` and records the exact commands in
-`deploy-plan.json`.
+`deploy-plan.json`. Without a configured port, the per-device USB environment and
+command are `null`. When USB is the default method, `defaultUploadCommand` is also
+`null` until a port is configured. For a one-time upload use
+`lsh-stack bridge upload DEVICE --port PORT`. A profile-level PlatformIO upload remains
+available for manual use.
 
 If your project uses a custom base section, point the generated environments at it:
 

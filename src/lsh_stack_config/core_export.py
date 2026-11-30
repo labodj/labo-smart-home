@@ -24,8 +24,7 @@ def load_core_export(core: CoreSettings, *, override_tool: Path | None = None) -
         str(core.devices),
         "--print-stack-config",
     ]
-    for device in core.selected_devices:
-        args.extend(("--device", device))
+    args.extend(f"--device={device}" for device in core.selected_devices)
 
     try:
         completed = subprocess.run(  # noqa: S603 - the explicit tool path is validated first.

@@ -25,11 +25,24 @@ def json_list(raw: object, path: str = "value") -> list[object]:
     return cast("list[object]", raw)
 
 
-def device_names(stack: JsonObject) -> list[str]:
-    """Return coordinator device names from the composed stack."""
-    coordinator = json_object(stack["coordinator"])
-    system_config = json_object(coordinator["systemConfig"])
-    return [str(json_object(device)["name"]) for device in json_list(system_config["devices"])]
+def core_device_keys(stack: JsonObject) -> list[str]:
+    """Use hardware keys in the ordered device selection from the core export."""
+    by_name = {
+        str(json_object(device)["deviceName"]): key
+        for key, device in json_object(stack["controllers"]).items()
+    }
+    system = json_object(json_object(stack["coordinator"])["systemConfig"])
+    try:
+        return [
+            by_name[str(json_object(device)["name"])] for device in json_list(system["devices"])
+        ]
+    except KeyError as exc:
+        raise StackConfigError(f"coordinator device has no matching controller: {exc}") from exc
+
+
+def mqtt_device_name(stack: JsonObject, key: str) -> str:
+    """Provision this Homie ID to match the coordinator subscription for the device."""
+    return str(json_object(bridge_devices(stack)[key])["deviceName"])
 
 
 def bridge_devices(stack: JsonObject) -> JsonObject:

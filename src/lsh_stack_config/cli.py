@@ -15,10 +15,10 @@ from .cli_runtime import (
     run_or_print,
     subprocess_env_with_ota_password,
 )
-from .commands import stack_command
+from .commands import device_arguments, stack_command
 from .composer import compose_stack
 from .core_export import installed_lsh_core_tools, load_core_export
-from .deploy import pio_command, stack_build_plan
+from .deploy import bridge_usb_target, pio_command, stack_build_plan
 from .development import development_status, switch_dependencies
 from .doctor import doctor_fix, project_warnings
 from .errors import StackConfigError
@@ -31,9 +31,11 @@ from .render import generated_file_problems, render_report, stack_json, write_ou
 from .render_common import (
     bridge_build_env,
     bridge_devices,
+    bridge_profiles_for_device,
     core_build_env,
     json_list,
     json_object,
+    mqtt_device_name,
 )
 from .scaffold import ensure_project_scaffolds, write_core_starter, write_starter
 from .status import inspect_stack_status, render_stack_status
@@ -166,7 +168,7 @@ Example:
         "setup",
         help="bootstrap, generate, check and build an installation project",
         description=(
-            "Create missing project shells, generate outputs and build the default firmware."
+            "Create missing project shells, generate outputs and build the assigned firmware."
         ),
         formatter_class=formatter,
         epilog=f"""\
@@ -174,7 +176,7 @@ Run from the stack project directory:
   {launcher} setup
 
 PlatformIO CLI is required because setup verifies every selected controller and
-the default bridge firmware before reporting success.
+each primary bridge profile assigned to those devices before reporting success.
 """,
     )
     _add_config_option(setup)
@@ -452,7 +454,7 @@ def _setup(args: argparse.Namespace) -> int:
     written = write_output_tree(output_dir, config, stack)
     _print_setup_report(config, stack, output_dir, written, scaffolded)
 
-    sys.stdout.write("[4/4] Building every selected controller and the default bridge\n")
+    sys.stdout.write("[4/4] Building selected controllers and assigned bridge firmware\n")
     build_result = _build_stack_firmware(config, stack)
     if build_result != 0:
         return build_result
@@ -565,7 +567,7 @@ def _ota_profile(
         command = _bridge_ota_command_args(
             ota_script=ota_script,
             ota_config=ota_config,
-            device=device,
+            device=mqtt_device_name(stack, device),
             firmware=firmware,
         )
         result = run_or_print(command, dry_run=args.dry_run, env=env)
@@ -593,7 +595,7 @@ def _bridge_ota_command_args(
     firmware: Path,
 ) -> list[str]:
     command = [sys.executable, str(ota_script)]
-    command.extend(["--config", str(ota_config), "--device-id", device, str(firmware)])
+    command.extend(["--config", str(ota_config), f"--device-id={device}", str(firmware)])
     return command
 
 
@@ -658,15 +660,16 @@ def _explain(args: argparse.Namespace) -> int:
     config, stack = _compose(config_path)
     system_config = json_object(json_object(stack["coordinator"])["systemConfig"])
     system_devices = json_list(system_config["devices"], "coordinator.systemConfig.devices")
+    bridge_key, bridge_entry = _bridge_entry(stack, args.device)
+    public_name = mqtt_device_name(stack, bridge_key) if bridge_key is not None else args.device
     system_entry = next(
         (
             json_object(raw_device)
             for raw_device in system_devices
-            if json_object(raw_device).get("name") == args.device
+            if json_object(raw_device).get("name") == public_name
         ),
         None,
     )
-    bridge_key, bridge_entry = _bridge_entry(stack, args.device)
     if system_entry is None and bridge_entry is None:
         names = sorted(
             {str(json_object(device)["name"]) for device in system_devices}
@@ -675,21 +678,27 @@ def _explain(args: argparse.Namespace) -> int:
         raise StackConfigError(f"unknown device: {args.device}. Known devices: {', '.join(names)}.")
 
     plan = stack_build_plan(config, stack)
-    core_env = core_build_env(config, args.device, plan.default_core_profile)
-    default_profile = plan.default_bridge_profile
-    bridge_env = plan.default_bridge_env
+    core_env = core_build_env(config, bridge_key or args.device, plan.default_core_profile)
 
     sys.stdout.write(f"LSH stack explain: {args.device}\n")
     sys.stdout.write(f"- controller TOML: {display_path(config.core.devices)}\n")
     sys.stdout.write(f"- controller environment: {core_env}\n")
-    if bridge_entry is not None:
+    if bridge_entry is not None and bridge_key is not None:
+        default_profile = bridge_profiles_for_device(config, bridge_key)[0]
+        bridge_env = bridge_build_env(config, default_profile)
         topics = json_object(bridge_entry.get("topics", {}))
         bridge = json_object(stack["bridge"])
         flags = [str(flag) for flag in json_list(bridge["platformioBuildFlags"])]
         sys.stdout.write(f"- bridge firmware environment: {bridge_env}\n")
-        sys.stdout.write(f"- bridge USB upload: PlatformIO Upload on {bridge_env}\n")
+        usb_env = bridge_usb_target(config, ".", bridge_key, default_profile)["env"]
+        if usb_env is not None:
+            sys.stdout.write(f"- bridge USB upload: PlatformIO Upload on {usb_env}\n")
+        else:
+            sys.stdout.write(
+                "- bridge USB upload: configure usb_port or pass --port to bridge upload.\n"
+            )
         if config.deploy.bridge.ota is not None and default_profile.ota:
-            sys.stdout.write(f"- bridge OTA target: LSH OTA {bridge_key or args.device}\n")
+            sys.stdout.write(f"- bridge OTA target: LSH OTA {bridge_key}\n")
         else:
             sys.stdout.write("- bridge OTA target: not configured\n")
         if topics:
@@ -754,7 +763,7 @@ def _output_dir(config_path: Path) -> Path:
 
 
 def _build_stack_firmware(config: StackConfig, stack: JsonObject) -> int:
-    """Build every selected core plus the default wide bridge firmware."""
+    """Build every controller and each assigned primary bridge profile."""
     plan = stack_build_plan(config, stack)
     platformio = required_platformio_invocation(dry_run=False)
     core_project = config.platformio.core_project or config.core.devices.parent
@@ -769,14 +778,13 @@ def _build_stack_firmware(config: StackConfig, stack: JsonObject) -> int:
         sys.stderr.write("lsh-stack setup stopped: controller firmware build failed.\n")
         return 1
 
-    bridge_command = [
-        *platformio,
-        "run",
-        "-d",
-        str(bridge_project),
-        "-e",
-        plan.default_bridge_env,
-    ]
+    assigned_envs = dict.fromkeys(
+        bridge_build_env(config, bridge_profiles_for_device(config, device)[0])
+        for device in plan.bridge_devices
+    )
+    bridge_command = [*platformio, "run", "-d", str(bridge_project)]
+    for environment in assigned_envs:
+        bridge_command.extend(["-e", environment])
     if run_or_print(bridge_command, dry_run=False) != 0:
         sys.stderr.write("lsh-stack setup stopped: bridge firmware build failed.\n")
         return 1
@@ -789,15 +797,22 @@ def _print_setup_next_steps(config: StackConfig, stack: JsonObject, output_dir: 
     plan = stack_build_plan(config, stack)
     first_device = plan.core_devices[0] if plan.core_devices else "device"
     sys.stdout.write("next steps (nothing has been flashed):\n")
-    sys.stdout.write(f"- review one device: {stack_command('explain', config, first_device)}\n")
+    explain = stack_command("explain", config, *device_arguments(first_device))
+    sys.stdout.write(f"- review one device: {explain}\n")
+    usb_args = device_arguments(first_device, "--port", "<PORT>")
     sys.stdout.write(
         f"- USB upload, after checking wiring/port: "
-        f"{stack_command('bridge', config, 'upload', first_device, '--port', '<PORT>')}\n"
+        f"{stack_command('bridge', config, 'upload', *usb_args)}\n"
     )
     sys.stdout.write(f"- Node-RED: import {display_path(output_dir / 'node-red-flow.json')}\n")
     if config.deploy.bridge.ota is not None:
-        sys.stdout.write(f"- bridge OTA one: {_stack_ota_cli_command(config, first_device)}\n")
-        sys.stdout.write(f"- bridge OTA all: {_stack_ota_cli_command(config)}\n")
+        targets = [
+            key for key in plan.bridge_devices if bridge_profiles_for_device(config, key)[0].ota
+        ]
+        if targets:
+            sys.stdout.write(f"- bridge OTA one: {_stack_ota_cli_command(config, targets[0])}\n")
+        if targets and len(targets) == len(plan.bridge_devices):
+            sys.stdout.write(f"- bridge OTA all: {_stack_ota_cli_command(config)}\n")
     sys.stdout.write(f"- detailed guide: {display_path(output_dir / 'README.generated.md')}\n")
     sys.stdout.write(
         "- VSCode users can run the same environments from PlatformIO Project Tasks.\n"
@@ -805,15 +820,17 @@ def _print_setup_next_steps(config: StackConfig, stack: JsonObject, output_dir: 
 
 
 def _stack_ota_cli_command(config: StackConfig, device: str | None = None) -> str:
-    args = ("--all",) if device is None else (device,)
+    args = ("--all",) if device is None else device_arguments(device)
     return stack_command("ota", config, *args)
 
 
 def _bridge_entry(stack: JsonObject, device: str) -> tuple[str | None, JsonObject | None]:
     bridge_devices = json_object(json_object(stack["bridge"])["devices"])
+    if device in bridge_devices:
+        return device, json_object(bridge_devices[device])
     for key, raw_device in bridge_devices.items():
         bridge_device = json_object(raw_device)
-        if key == device or bridge_device.get("deviceName") == device:
+        if bridge_device.get("deviceName") == device:
             return key, bridge_device
     return None, None
 

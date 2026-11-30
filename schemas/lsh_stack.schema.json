@@ -4,13 +4,12 @@
   "title": "Labo Smart Home Stack Config",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "core", "platformio"],
+  "required": ["platformio"],
   "properties": {
     "schema_version": { "const": 1 },
     "core": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["devices"],
       "properties": {
         "devices": { "type": "string", "minLength": 1 },
         "tool": { "type": "string", "minLength": 1 },

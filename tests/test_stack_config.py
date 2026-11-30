@@ -140,11 +140,11 @@ def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path
     generated_readme = (output_dir / "README.generated.md").read_text(encoding="utf-8")
     expected_template = (
         "custom_lsh_stack_ota_template = {python} ../generated/bridge-ota.py "
-        "--config ../generated/bridge-ota.json --device-id {device} {firmware}"
+        "--config ../generated/bridge-ota.json --device-id={device} {firmware}"
     )
     expected_command = (
         "python ../generated/bridge-ota.py --config ../generated/bridge-ota.json "
-        "--device-id panel $SOURCE"
+        "--device-id=panel $SOURCE"
     )
 
     assert "[lsh_stack_bridge_wide]" in bridge_ini
@@ -305,9 +305,9 @@ def test_stack_config_writes_typed_mqtt_ota_command(tmp_path: Path) -> None:
 
     expected_template = (
         f"custom_lsh_stack_ota_template = {{python}} {ota_script} --config {ota_config} "
-        "--device-id {device} {firmware}"
+        "--device-id={device} {firmware}"
     )
-    expected_command = f"python {ota_script} --config {ota_config} --device-id panel $SOURCE"
+    expected_command = f"python {ota_script} --config {ota_config} --device-id=panel $SOURCE"
 
     assert ota_script.is_file()
     assert ota_config.is_file()
@@ -357,7 +357,7 @@ def test_stack_config_writes_typed_mqtt_ota_command(tmp_path: Path) -> None:
     assert deploy_plan["bridge"]["panel"]["defaultUploadCommand"] == expected_command
     assert deploy_plan["bridgeFirmware"]["otaAllCommands"] == [
         expected_command,
-        expected_command.replace("--device-id panel", "--device-id lights"),
+        expected_command.replace("--device-id=panel", "--device-id=lights"),
     ]
     assert " ota panel" in generated_readme
     assert " ota --all\n" in generated_readme
@@ -1155,7 +1155,7 @@ def test_lsh_stack_new_core_creates_standalone_core_project(tmp_path: Path) -> N
 
     platformio_ini = (project / "platformio.ini").read_text(encoding="utf-8")
     assert "extra_configs = generated/platformio-core.ini" in platformio_ini
-    assert "labodj/lsh-core @ ^4.0.2" in platformio_ini
+    assert "labodj/lsh-core @ ^4.0.3" in platformio_ini
     assert "[env:core_panel]" in platformio_ini
 
     readme = (project / "README.md").read_text(encoding="utf-8")
@@ -1551,10 +1551,10 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     assert (core_project / "src" / "main.cpp").is_file()
     assert (core_project / "include" / "lsh_etl_profile_override.h").is_file()
     bridge_ini = (tmp_path / "lsh-bridge-personal" / "platformio.ini").read_text(encoding="utf-8")
-    assert "version = 4" in bridge_ini
+    assert "version = 5" in bridge_ini
     assert "ESP32Async/AsyncTCP @ ^3.5.0" in bridge_ini
-    assert "labodj/homie-v5 @ ^4.1.3" in bridge_ini
-    assert "labodj/lsh-bridge @ ^1.9.2" in bridge_ini
+    assert "labodj/homie-v5 @ ^4.1.4" in bridge_ini
+    assert "labodj/lsh-bridge @ ^1.9.4" in bridge_ini
     assert (tmp_path / "lsh-bridge-personal" / "src" / "main.cpp").is_file()
     assert (stack_project / "overrides" / "README.md").is_file()
     generated_readme = (stack_project / "generated" / "README.generated.md").read_text(
@@ -1663,8 +1663,7 @@ def test_lsh_stack_ota_builds_and_updates_selected_devices(
             str(output_dir / "bridge-ota.py"),
             "--config",
             str(output_dir / "bridge-ota.json"),
-            "--device-id",
-            "panel",
+            "--device-id=panel",
             str(firmware),
         ],
         [
@@ -1672,8 +1671,7 @@ def test_lsh_stack_ota_builds_and_updates_selected_devices(
             str(output_dir / "bridge-ota.py"),
             "--config",
             str(output_dir / "bridge-ota.json"),
-            "--device-id",
-            "lights",
+            "--device-id=lights",
             str(firmware),
         ],
     ]

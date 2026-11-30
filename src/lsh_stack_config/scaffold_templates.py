@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-TEMPLATE_VERSION = 4
-CORE_BASELINE = "4.0.2"
+from . import __version__
+
+TEMPLATE_VERSION = 5
+CORE_BASELINE = "4.0.3"
 
 STACK_TEMPLATE = (
     "#:schema https://raw.githubusercontent.com/labodj/labo-smart-home/"
-    "17ca7c95b3dd6a409ebd15448ed66c432d8c377e/schemas/lsh_stack.schema.json"
+    f"v{__version__}/schemas/lsh_stack.schema.json"
     """
 
 schema_version = 1
@@ -240,8 +242,8 @@ lib_ldf_mode = deep
 lib_compat_mode = strict
 lib_deps =
     ESP32Async/AsyncTCP @ ^3.5.0
-    labodj/homie-v5 @ ^4.1.3
-    labodj/lsh-bridge @ ^1.9.2
+    labodj/homie-v5 @ ^4.1.4
+    labodj/lsh-bridge @ ^1.9.4
 build_unflags =
     -std=gnu++11 -std=gnu++17 -std=gnu++20 -std=gnu++23
 build_flags =
@@ -575,8 +577,8 @@ Then run setup from this folder:
 ```
 
 It creates missing core/bridge project files, generates and checks `generated/`, then
-uses the PlatformIO CLI to build every selected controller and the default bridge
-firmware. Success means the complete default firmware set compiled.
+uses the PlatformIO CLI to build every selected controller and each primary bridge
+profile assigned to those devices. Devices with the same profile share one binary.
 Look for `core/.pio/build/core_<device>/firmware.hex` and, with the default bridge
 profile, `bridge/.pio/build/bridge_littlefs/firmware.bin`. Setup builds locally.
 PlatformIO installed by the VS Code extension is detected automatically.

@@ -214,7 +214,7 @@ def _next_action(status: StackStatus) -> str:
     if status.generated_problems:
         return f"run {stack_command('generate', config)}"
     return (
-        f"run {stack_command('ota', config, '--all', '--dry-run')}"
+        f"list bridge devices and profiles with {stack_command('bridge', config, 'list')}"
         if config.deploy.bridge.ota is not None
         else f"build firmware with {stack_command('core', config, 'build', '--all')}"
     )

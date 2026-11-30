@@ -7,10 +7,12 @@ import json
 import tomllib
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from lsh_stack_config import (
+    __version__,
     cli,
     cli_runtime,
     operations,
@@ -89,7 +91,7 @@ def test_ota_preview_and_partial_failure_summary(
 
     def run(command: list[str], **_kwargs: object) -> int:
         calls.append(command)
-        return 5 if "lights" in command else 0
+        return 5 if "--device-id=lights" in command else 0
 
     monkeypatch.setattr(cli, "run_or_print", run)
     monkeypatch.setattr(cli, "required_platformio_invocation", lambda **_kw: ["platformio"])
@@ -204,7 +206,7 @@ def test_passive_diagnostics_reuses_installed_tool(
     )
     assert cli.main(["bridge", "diagnose", "panel", "--duration", "4", "--dry-run"]) == 0
     assert str(tool) in calls[0]
-    assert calls[0][-2:] == ["--duration", "4"]
+    assert calls[0][-4:] == ["--duration", "4", "--", "panel"]
     assert "--burst" not in calls[0]
 
 
@@ -541,9 +543,9 @@ def test_mixed_hardware_ota_all_preview(capsys: pytest.CaptureFixture[str]) -> N
     output = capsys.readouterr().out
     assert "OTA targets: panel; profile: littlefs (bridge_littlefs)" in output
     assert "OTA targets: lights; profile: pico_littlefs (bridge_pico_littlefs)" in output
-    assert "--device-id panel" in output
+    assert "--device-id=panel" in output
     assert "build/bridge_littlefs/firmware.bin" in output
-    assert "--device-id lights" in output
+    assert "--device-id=lights" in output
     assert "build/bridge_pico_littlefs/firmware.bin" in output
 
 
@@ -607,7 +609,7 @@ def test_release_starter_wiring_and_schema_hints(
         (root / "lsh_stack.toml")
         .read_text()
         .splitlines()[0]
-        .endswith("/17ca7c95b3dd6a409ebd15448ed66c432d8c377e/schemas/lsh_stack.schema.json")
+        .endswith(f"/v{__version__}/schemas/lsh_stack.schema.json")
     )
     core_ini = (root / "core/platformio.ini").read_text()
     core_baseline = next(
@@ -620,3 +622,216 @@ def test_release_starter_wiring_and_schema_hints(
     panel = tomllib.loads(devices)["devices"]["panel"]
     assert panel["buttons"]["wall_button"] == {"id": 1, "pin": "A0", "short": "light"}
     assert panel["actuators"]["light"]["pin"] == "R0"
+
+
+@pytest.mark.usefixtures("mixed_installation")
+def test_mixed_profiles_explain_and_setup_build_the_assigned_firmware(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Build each installed profile once and identify the configured USB port."""
+    assert cli.main(["explain", "lights"]) == 0
+    output = capsys.readouterr().out
+    assert "bridge firmware environment: bridge_pico_littlefs" in output
+    assert "PlatformIO Upload on bridge_pico_littlefs_usb_lights" in output
+    commands: list[list[str]] = []
+    monkeypatch.setattr(cli, "required_platformio_invocation", lambda **_kw: ["pio"])
+    monkeypatch.setattr(cli, "run_or_print", lambda cmd, **_kw: commands.append(cmd) or 0)
+    monkeypatch.setattr(cli, "_should_bootstrap_core_project", lambda _: False)
+    assert cli.main(["setup"]) == 0
+    assert [cmd[4:] for cmd in commands] == [
+        ["-e", "core_panel", "-e", "core_lights"],
+        ["-e", "bridge_littlefs", "-e", "bridge_pico_littlefs"],
+    ]
+
+
+def test_usb_only_profile_is_absent_from_ota_examples_and_plan(
+    mixed_installation: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Only devices with an eligible profile appear in the OTA instructions."""
+    config, _ = mixed_installation
+    profiles = tuple(
+        replace(p, ota=False) if p.name == "littlefs" else p
+        for p in config.platformio.bridge_profiles
+    )
+    config = replace(config, platformio=replace(config.platformio, bridge_profiles=profiles))
+    stack = compose_stack(config, _core_export())
+    monkeypatch.setattr(cli, "_compose", lambda _: (config, stack))
+    output = config.path.parent / "generated"
+    write_output_tree(output, config, stack)
+    plan = json.loads((output / "deploy-plan.json").read_text())
+    panel = plan["bridge"]["panel"]
+    assert panel["defaultMethod"] == "usb"
+    assert panel["otaCommand"] is None
+    assert panel["otaTarget"] is None
+    assert panel["defaultUploadCommand"] == panel["usbUploadCommand"]
+    guide = (output / "README.generated.md").read_text()
+    assert "--device-id=lights .pio/build/bridge_pico_littlefs/firmware.bin" in guide
+    assert "ota --all" not in guide
+    assert cli.main(["explain", "panel"]) == 0
+    assert "OTA target: not configured" in capsys.readouterr().out
+    assert cli.main(["ota", "panel", "--dry-run"]) == 2
+
+
+def test_hardware_key_and_mqtt_identity_through_build_deploy_and_ota(
+    installation: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Keep firmware selectors, IDE targets and MQTT identifiers consistent."""
+    config, _ = installation
+    export = _core_export()
+    for devices in [export["controllers"], export["bridge"]["devices"]]:
+        devices["electrical"] = devices.pop("panel")
+    stack = compose_stack(config, export)
+    monkeypatch.setattr(cli, "_compose", lambda _: (config, stack))
+    output = config.path.parent / "generated"
+    write_output_tree(output, config, stack)
+    ini = (output / "platformio-core.ini").read_text()
+    assert "[env:core_electrical]" in ini
+    assert "custom_lsh_device = electrical" in ini
+    # The exporter sorts object keys; its device array preserves the user's order.
+    assert ini.index("[env:core_electrical]") < ini.index("[env:core_lights]")
+    assert "default_envs = core_electrical" in ini
+    assert "electrical=panel" in (output / "platformio-bridge.ini").read_text()
+    plan = json.loads((output / "deploy-plan.json").read_text())["bridge"]["electrical"]
+    assert plan["otaTarget"] == "lsh_ota_electrical"
+    assert "--device-id=panel" in plan["otaCommand"]
+    assert "homie/5/panel/$state" in stack["coordinator"]["subscriptions"]
+    for name in ("electrical", "panel"):
+        assert cli.main(["explain", name]) == 0
+        assert "controller environment: core_electrical" in capsys.readouterr().out
+    assert cli.main(["ota", "electrical", "--dry-run"]) == 0
+    assert "--device-id=panel" in capsys.readouterr().out
+
+
+def test_ide_ota_actions_address_public_homie_ids(
+    installation: tuple[StackConfig, JsonObject],
+) -> None:
+    """Run the generated IDE actions with an alias and two different MQTT endpoints."""
+    config, _ = installation
+    export = _core_export()
+    for devices in [export["controllers"], export["bridge"]["devices"]]:
+        devices["electrical"] = devices.pop("panel")
+    output = config.path.parent / "generated"
+    write_output_tree(output, config, compose_stack(config, export))
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(output / "platformio-bridge.ini")
+    profile = ini["env:bridge_littlefs"]
+    targets = {}
+    commands = []
+    env = SimpleNamespace(
+        GetProjectOption=profile.get,
+        subst=lambda key: {
+            "$PIOENV": "bridge_littlefs",
+            "$PROJECT_DIR": "bridge",
+            "$PYTHONEXE": "python",
+            "$BUILD_DIR/${PROGNAME}.bin": "firmware.bin",
+        }[key],
+        AddCustomTarget=lambda key, _deps, action, **_kw: targets.update({key: action}),
+        Execute=lambda cmd: commands.append(cmd) or 0,
+    )
+    exec(  # noqa: S102 - execute only the generated SCons actions under test.
+        (output / "platformio-bridge-targets.py").read_text(),
+        {"env": env, "Import": lambda _: None},
+    )
+    targets["lsh_ota_electrical"]()
+    assert commands[-1].endswith("--device-id=panel firmware.bin")
+    commands.clear()
+    targets["lsh_ota_all"]()
+    assert len(commands) == 3
+    assert {cmd.split("--device-id=")[1] for cmd in commands[1:]} == {
+        "lights firmware.bin",
+        "panel firmware.bin",
+    }
+
+
+@pytest.mark.parametrize("name", ["different_name", "Kitchen", "x" * 33])
+def test_unprovisionable_homie_name_is_rejected(
+    installation: tuple[StackConfig, JsonObject], name: str
+) -> None:
+    """Fail during composition when the public name cannot be provisioned."""
+    config, _ = installation
+    export = _core_export()
+    export["bridge"]["devices"]["panel"]["deviceName"] = name
+    with pytest.raises(StackConfigError, match=r"devices.panel.name.*Homie device ID"):
+        compose_stack(config, export)
+
+
+@pytest.mark.parametrize("collision", ["profile", "usb", "core"])
+def test_rendered_environment_collisions_preserve_last_good_generation(
+    mixed_installation: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    collision: str,
+) -> None:
+    """Conflicting generated identifiers leave the previous tree intact."""
+    original, stack = mixed_installation
+    output = original.path.parent / "generated"
+    write_output_tree(output, original, stack)
+    before = {p: p.read_bytes() for p in output.rglob("*") if p.is_file()}
+    export = _core_export()
+    if collision == "core":
+        for devices in [export["controllers"], export["bridge"]["devices"]]:
+            devices["panel_debug"] = devices["lights"].copy()
+    else:
+        names = ["test-a", "test_a"] if collision == "profile" else ["pico_littlefs_usb_lights"]
+        with original.path.open("a") as stream:
+            for name in names:
+                stream.write(
+                    f'\n[[platformio.bridge_profiles]]\nname = "{name}"\nextends = "common"\n'
+                )
+    # Exercise the normal CLI preflight and filesystem write order.
+    monkeypatch.undo()
+    monkeypatch.chdir(original.path.parent)
+    monkeypatch.setattr(cli, "load_core_export", lambda _: export)
+    assert cli.main(["generate"]) == 2
+    assert "generated by both" in capsys.readouterr().err
+    assert before == {p: p.read_bytes() for p in output.rglob("*") if p.is_file()}
+
+
+def test_schema_accepts_the_same_minimal_sections_as_the_parser(tmp_path: Path) -> None:
+    """The editor and CLI accept the same omitted sections."""
+    path = tmp_path / "lsh_stack.toml"
+    path.write_text(
+        '[[platformio.core_profiles]]\nname="release"\nextends="base"\ndefault=true\n'
+        '[[platformio.bridge_profiles]]\nname="release"\nextends="base"\ndefault=true\n'
+    )
+    config = load_stack_config(path)
+    assert config.core.devices.name == "lsh_devices.toml"
+    schema = json.loads((Path(__file__).parents[1] / "schemas/lsh_stack.schema.json").read_text())
+    assert set(schema["required"]) <= tomllib.loads(path.read_text()).keys()
+    assert not schema["properties"]["core"].get("required")
+
+
+def test_option_like_key_and_public_id_are_passed_as_data(
+    installation: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Pass legal leading hyphens to OTA, diagnostics, and generated CLI examples."""
+    config, _ = installation
+    export = _core_export()
+    for devices in (export["controllers"], export["bridge"]["devices"]):
+        renamed = devices.pop("panel")
+        renamed["deviceName"] = "--help"
+        devices["-cabinet"] = renamed
+    export["coordinator"]["systemConfig"]["devices"][0]["name"] = "--help"
+    stack = compose_stack(config, export)
+    monkeypatch.setattr(cli, "_compose", lambda _: (config, stack))
+    output = config.path.parent / "generated"
+    write_output_tree(output, config, stack)
+    plan = json.loads((output / "deploy-plan.json").read_text())["bridge"]["-cabinet"]
+    assert "--device-id=--help" in plan["otaCommand"]
+    assert cli.main(["ota", "--dry-run", "--", "-cabinet"]) == 0
+    assert "--device-id=--help" in capsys.readouterr().out
+    tool = (
+        config.path.parent
+        / "bridge/.pio/libdeps/bridge_littlefs/lsh-bridge/tools/mqtt_diagnostics.py"
+    )
+    tool.parent.mkdir(parents=True)
+    tool.touch()
+    assert cli.main(["bridge", "diagnose", "--dry-run", "--", "-cabinet"]) == 0
+    assert "-- --help" in capsys.readouterr().out

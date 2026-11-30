@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .bridge_ota_script import render_bridge_ota_script
-from .commands import stack_command
+from .commands import device_arguments, stack_command
 from .deploy import (
     BridgeOtaArtifacts,
     StackBuildPlan,
@@ -42,11 +42,12 @@ from .render_common import (
     bridge_profiles_for_device,
     bridge_usb_upload_env,
     core_build_env,
+    core_device_keys,
     default_bridge_profile,
     default_core_profile,
-    device_names,
     json_list,
     json_object,
+    mqtt_device_name,
     profile_key,
 )
 
@@ -185,7 +186,7 @@ def render_platformio_core_ini(
     targets_script_path: Path | None = None,
 ) -> str:
     """Render PlatformIO environments for controller firmware builds."""
-    devices = device_names(stack)
+    devices = core_device_keys(stack)
     profiles = config.platformio.core_profiles
     default_profile = default_core_profile(profiles)
     core_project = config.platformio.core_project
@@ -276,7 +277,7 @@ def render_platformio_bridge_ini(
             _render_bridge_profile_env(
                 config=config,
                 devices=[
-                    d
+                    (d if d == mqtt_device_name(stack, d) else f"{d}={mqtt_device_name(stack, d)}")
                     for d in bridge_device_names
                     if profile in bridge_profiles_for_device(config, d)
                 ],
@@ -483,7 +484,12 @@ def _generated_readme_context(
         output_dir / "bridge-ota.json" if uses_generated_bridge_ota_script(config) else None
     )
     bridge_ota = BridgeOtaArtifacts(script=bridge_ota_script_path, config=bridge_ota_config_path)
-    sample_ota_device = plan.bridge_devices[0] if plan.bridge_devices else ""
+    ota_profiles = {
+        key: profiles[0]
+        for key in plan.bridge_devices
+        if (profiles := bridge_profiles_for_device(config, key))[0].ota
+    }
+    sample_ota_device = next(iter(ota_profiles), "")
     return _GeneratedReadmeContext(
         config=config,
         stack=stack,
@@ -499,10 +505,12 @@ def _generated_readme_context(
         sample_ota_device=sample_ota_device,
         default_ota_command=bridge_ota_command(
             config,
-            sample_ota_device,
-            f".pio/build/{plan.default_bridge_env}/firmware.bin",
+            mqtt_device_name(stack, sample_ota_device),
+            f".pio/build/{bridge_build_env(config, ota_profiles[sample_ota_device])}/firmware.bin",
             bridge_ota,
-        ),
+        )
+        if sample_ota_device
+        else None,
         stack_cli_ota_available=uses_generated_bridge_ota_script(config),
     )
 
@@ -590,7 +598,7 @@ def _readme_platformio_cli_section(ctx: _GeneratedReadmeContext) -> list[str]:
     if ctx.plan.usb_devices:
         lines.extend(
             [
-                "USB-upload configured bridge ports with the default profile firmware:",
+                "USB-upload each configured port with its assigned firmware:",
                 "",
                 "```bash",
                 *[
@@ -637,13 +645,20 @@ def _readme_bridge_ota_section(ctx: _GeneratedReadmeContext) -> list[str]:
                 stack_command(
                     "ota",
                     ctx.config,
-                    ctx.sample_ota_device,
+                    *device_arguments(ctx.sample_ota_device),
                     config_base_dir=ctx.stack_root,
                 ),
-                stack_command("ota", ctx.config, "--all", config_base_dir=ctx.stack_root),
+                *(
+                    [stack_command("ota", ctx.config, "--all", config_base_dir=ctx.stack_root)]
+                    if all(
+                        bridge_profiles_for_device(ctx.config, key)[0].ota
+                        for key in ctx.plan.bridge_devices
+                    )
+                    else []
+                ),
                 "```",
                 "",
-                "Use --all explicitly to target every bridge. "
+                "`--all` requires an OTA-enabled primary profile for every bridge. "
                 "Pass multiple device ids for a subset.",
                 "If a prerequisite is missing, the command exits with the install command to run.",
                 "",
@@ -651,8 +666,7 @@ def _readme_bridge_ota_section(ctx: _GeneratedReadmeContext) -> list[str]:
         )
     lines.extend(
         [
-            "OTA a device subset with the default profile firmware from the bridge "
-            "project directory:",
+            "OTA the example device with its assigned firmware from the bridge project directory:",
             "",
             "```bash",
             ctx.default_ota_command,
@@ -686,8 +700,9 @@ def _readme_platformio_ide_section(ctx: _GeneratedReadmeContext) -> list[str]:
         f"- Available bridge profiles: {ctx.bridge_profile_names}.",
         "- Build one default bridge firmware: Project Tasks -> "
         f"`{ctx.plan.default_bridge_env}` -> Build.",
-        "- USB-upload one connected bridge: Project Tasks -> "
-        f"`{ctx.plan.default_bridge_env}` -> Upload.",
+        "Select the environment assigned to the connected bridge before USB upload. "
+        "If no device port is configured, set `usb_port` or pass `--port` to "
+        "`bridge upload`.",
         "- Build or USB-upload one explicit profile: use `bridge_<profile>`.",
     ]
     lines.extend(
@@ -714,6 +729,8 @@ def _readme_platformio_ide_section(ctx: _GeneratedReadmeContext) -> list[str]:
                 "`bridge_<profile>` -> Custom -> `LSH OTA All`.",
             ]
         )
+    elif ctx.config.deploy.bridge.ota is not None:
+        lines.extend(["", "Use USB for the assigned primary bridge profiles."])
     else:
         lines.extend(
             [
