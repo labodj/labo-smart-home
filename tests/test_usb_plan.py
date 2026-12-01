@@ -15,6 +15,28 @@ from lsh_stack_config.scaffold import write_starter
 from test_stack_config import _core_export
 
 
+@pytest.mark.parametrize("placeholder", ["{}", "{other}", "{device.name}", "{device!r}", "{"])
+def test_invalid_usb_port_template_is_reported_at_parse_time(
+    tmp_path: Path, placeholder: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A malformed template has the same useful diagnostic for check and generate."""
+    root = tmp_path / "stack"
+    write_starter(root, force=False)
+    path = root / "lsh_stack.toml"
+    template = "/dev/bridge-" + placeholder
+    path.write_text(
+        path.read_text().replace(
+            "[deploy.bridge]", f'[deploy.bridge]\nusb_port_template = "{template}"'
+        )
+    )
+    for command in ("check", "generate"):
+        assert cli.main([command, "--config", str(path)]) == 2
+        error = capsys.readouterr().err
+        assert "deploy.bridge.usb_port_template" in error
+        assert repr(template) in error
+        assert "{device}" in error
+
+
 @pytest.mark.parametrize("template", [False, True])
 def test_usb_target_uses_only_an_explicit_or_templated_port(
     tmp_path: Path,

@@ -5,6 +5,34 @@ This note is for maintainers of the `lsh-stack` generator. User-facing bring-up 
 this page explains how the generator is put together so future changes stay small and
 predictable.
 
+## Your first change
+
+Use the [repository map](./DOCS.md#public-repositories) to find which component owns the
+behavior. To work on the generator, open a checkout of `labo-smart-home`. Install
+Node.js LTS with npm, Python 3.11 or newer, and uv. From the repository root, run:
+
+```bash
+npm ci
+uv sync --locked --all-groups
+npm run check
+```
+
+To try the TOML files in `examples/`, clone `lsh-core` beside `labo-smart-home`. Those
+examples refer to controller definitions in that checkout.
+
+For example, to change how a controller build inherits PlatformIO scripts, open
+[`render_platformio.py`](./src/lsh_stack_config/render_platformio.py) at
+`render_platformio_core_ini`. [`test_stack_config.py`](./tests/test_stack_config.py)
+shows the input TOML and the expected script order. While editing, run just those cases:
+
+```bash
+uv run pytest tests/test_stack_config.py -k 'base_scripts or prepend_system_tools'
+```
+
+Run the full check again before sharing your change. For changes to generated build
+files or the launcher, also install PlatformIO Core and run the
+[starter firmware check](./QUALITY_GATE.md#starter-firmware-check).
+
 ## Data Flow
 
 The generator has one main pipeline:
@@ -14,8 +42,11 @@ The generator has one main pipeline:
    `lsh_devices.toml`.
 3. `composer.py` merges the stack TOML and the controller contract into one stack JSON
    document.
-4. `render.py` writes human and machine artifacts under `generated/`.
-5. `deploy.py` derives exact build, USB upload and MQTT OTA commands.
+4. `render_output_tree` in `render.py` pairs each output path with its contents. It uses
+   the PlatformIO, Node-RED and guide renderers and the deployment plan from
+   `deploy.py`.
+5. Generation writes changed files under `generated/`. Read-only checks use the same
+   output tree to find missing or outdated files.
 
 Keep that direction one-way. Parsing should not render files, rendering should not parse
 TOML, and deployment command building should not know how controller topology is
@@ -23,30 +54,31 @@ computed.
 
 ## Module Ownership
 
-| Module                                | Owns                                                   |
-| ------------------------------------- | ------------------------------------------------------ |
-| `cli.py`                              | command dispatch and user-visible command output       |
-| `models.py`                           | typed configuration shape                              |
-| `parser.py`                           | TOML validation and friendly errors                    |
-| `core_export.py`                      | the boundary with `lsh-core`                           |
-| `composer.py`                         | stack JSON semantics and cross-component values        |
-| `render.py`                           | generated files and generated guides                   |
-| `deploy.py`                           | PlatformIO profile planning, USB and MQTT OTA commands |
-| `render_common.py`                    | tiny shared helpers used by CLI/render/deploy          |
-| `bridge_ota_script.py`                | source text for the generated bridge OTA wrapper       |
-| `platformio_bridge_targets_script.py` | source text for generated bridge OTA targets           |
-| `platformio_utils.py`                 | PlatformIO ini parsing and path formatting             |
-| `doctor.py`                           | plain-language diagnostics                             |
-| `scaffold.py`                         | starter project file writing                           |
+| Module                                                                | Owns                                                       |
+| --------------------------------------------------------------------- | ---------------------------------------------------------- |
+| `cli.py`                                                              | command dispatch and user-visible command output           |
+| `models.py`                                                           | typed configuration shape                                  |
+| `parser.py`                                                           | TOML validation and friendly errors                        |
+| `core_export.py`                                                      | the boundary with `lsh-core`                               |
+| `composer.py`                                                         | stack JSON semantics and cross-component values            |
+| [`render.py`](./src/lsh_stack_config/render.py)                       | output paths, file writes, freshness checks and CLI report |
+| [`render_platformio.py`](./src/lsh_stack_config/render_platformio.py) | controller and bridge INI files for builds and uploads     |
+| [`render_node_red.py`](./src/lsh_stack_config/render_node_red.py)     | nodes and wiring in `node-red-flow.json`                   |
+| [`render_guides.py`](./src/lsh_stack_config/render_guides.py)         | `README.generated.md` and `node-red-setup.md`              |
+| `deploy.py`                                                           | PlatformIO profile planning, USB and MQTT OTA commands     |
+| `render_common.py`                                                    | tiny shared helpers used by CLI/render/deploy              |
+| `bridge_ota_script.py`                                                | source text for the generated bridge OTA wrapper           |
+| `platformio_bridge_targets_script.py`                                 | source text for generated bridge OTA targets               |
+| `platformio_utils.py`                                                 | PlatformIO INI parsing, inherited hooks and paths          |
+| `ota_verify.py`                                                       | post-update checks for bridge and controller state         |
+| `doctor.py`                                                           | plain-language diagnostics                                 |
+| `scaffold.py`                                                         | starter project file writing                               |
 
 For first-run behavior, follow `wizard.py` (interactive inputs), `scaffold_templates.py`
 (project contents) and `launcher.py` (command paths). For the next action and
 maintenance, follow `status.py`, `development.py` and `template_updates.py`. The
 user-visible contracts are exercised by `tests/test_usability.py`,
 `tests/test_status_ux.py` and the packaged-launcher smoke test.
-
-If a change needs logic from another module, prefer moving a small helper to
-`render_common.py` or `platformio_utils.py` over copy-pasting it.
 
 ## Explicit Behavior Rules
 
@@ -62,14 +94,16 @@ If a change needs logic from another module, prefer moving a small helper to
 - Stack build profiles are explicit. `platformio.core_profiles` and
   `platformio.bridge_profiles` must each define exactly one `default = true` entry.
 
-## Test Rules
+## Where to test a change
 
-When changing generator behavior, update or add focused tests in
-`tests/test_stack_config.py`. The minimum gate before handing work back is:
+| What changed                        | Start with                                          |
+| ----------------------------------- | --------------------------------------------------- |
+| TOML input or generated files       | [Stack configuration](./tests/test_stack_config.py) |
+| Launcher commands and help          | [Command line](./tests/test_stack_cli.py)           |
+| Status messages and recovery advice | [Status](./tests/test_status_ux.py)                 |
+| USB port selection                  | [USB plans](./tests/test_usb_plan.py)               |
+| OTA target selection or preview     | [User workflows](./tests/test_usability.py)         |
+| Bridge state after OTA              | [OTA verification](./tests/test_ota_verify.py)      |
 
-```bash
-npm run check
-```
-
-When bridge OTA behavior changes, also smoke-test a generated personal stack command and
-run the OTA updater tests in `homie-esp8266`.
+The Homie uploader itself is maintained in `homie-esp8266`.
+[Local checks by repository](./QUALITY_GATE.md) lists its test command.

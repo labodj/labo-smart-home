@@ -1,56 +1,44 @@
 # Quality Gate
 
-Every public LSH repository should expose one local command that matches the default CI
-quality gate:
+Run these commands from the corresponding repository root. Firmware builds and
+hardware-dependent checks have separate entry points.
 
-```bash
-npm run check
-```
+| Repository                                                                              | Local checks                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| labo-smart-home                                                                         | `npm run check` for the launcher and demo, then `npm run smoke:firmware` for real starter builds                                                                                                                           |
+| lsh-bridge                                                                              | `npm run check`, then `pio test -e native_json -e native_msgpack` and `python3 tools/update_lsh_protocol.py --check`. The CI workflow also builds the six public profiles and the registry package.                        |
+| lsh-core                                                                                | `npm run check` and `python3 tools/update_lsh_protocol.py --check`. CI also builds and statically checks the public examples.                                                                                              |
+| lsh-protocol                                                                            | `python3 tools/generate_lsh_protocol.py --check`, `python3 -m unittest discover -s tests` (requires msgpack and jsonschema), and `python3 tools/check_consumer_drift.py` with the three consumers checked out alongside it |
+| labo-smart-home-coordinator, homie-home-assistant-discovery, and both Node-RED packages | `npm run check` in each repository                                                                                                                                                                                         |
+| homie-esp8266                                                                           | Use the Makefile targets for the feature under test, including `make python-check` for the OTA updater. The PlatformIO workflow defines the firmware matrix and host-test prerequisites.                                   |
+| async-mqtt-client                                                                       | `sh tests/host/run.sh` for transport regressions. CI also compiles three board profiles and checks the package.                                                                                                            |
 
-CI jobs that need Node.js should request `lts/*`, so the default gate follows the
-current active Node.js LTS line without hard-coding a major release.
+## Conventions for npm-based checks
 
-The exact checks depend on the languages used by the repository, but the contract is the
-same: formatting, linting, type checks, tests and package or build smoke tests should be
-available from that command whenever they are relevant.
+Use the active Node.js LTS line (`lts/*`) in CI. Keep `format`, `format:check`,
+`lint:md` and `fix` available when adopting the common tooling. Include workflow files
+in formatting checks. The repository's `check` script lists the checks that run
+together; document separate native tests and firmware builds alongside it.
 
-## Shared Baseline
+## Starter firmware check
 
-All public repositories should include:
-
-- `format`: rewrite supported files in the repository style;
-- `format:check`: fail when supported files are not formatted;
-- `lint:md`: lint Markdown documentation;
-- `fix`: apply the safe automatic fixes supported by that repository;
-- `check`: run the full local quality gate used by CI.
-
-Markdown and structured metadata should use Prettier. Markdown prose should also pass
-`markdownlint-cli2`. Workflow files should be included in Prettier checks, because CI is
-now part of the product surface.
-
-## Python Tooling
-
-Repositories with Python tools should add:
-
-- `ruff format --check`;
-- `ruff check`;
-- `mypy --strict`;
-- `pytest`;
-- any extra type checker already adopted by the repository, such as `pyrefly`.
-
-Use `uv` to keep the Python toolchain locked and reproducible.
-
-The stack composer also exposes a slower real firmware smoke test:
+From `labo-smart-home`, with PlatformIO Core installed, run:
 
 ```bash
 npm run smoke:firmware
 ```
 
-The smoke test follows the README from a clean directory. It moves the downloaded zipapp
-after project creation, runs the installation's copy, and checks the default controller
-HEX, bridge BIN and generated Homie/MQTT subscriptions. It also takes an interactive
-two-controller project through setup and creates a core-only project. When editing
-onboarding commands, update this test and the generated project guide together.
+The smoke test follows the README from a clean directory. It moves the locally built
+launcher after project creation, runs the installation's copy, and checks the default
+controller HEX, bridge BIN and generated Homie/MQTT subscriptions. It also takes an
+interactive two-controller project through setup and creates a core-only project. When
+editing onboarding commands, update this test and the generated project guide together.
+
+## Python Tooling
+
+For repositories adopting the shared Python tooling, use `uv` to lock the toolchain.
+Include formatting and linting with Ruff, strict type checking with mypy and tests with
+pytest. Keep any additional type checker the repository already uses.
 
 ## TypeScript Packages
 

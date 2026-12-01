@@ -225,7 +225,7 @@ def bridge_usb_port(config: StackConfig, device: str) -> str | None:
     if target is not None and target.usb_port is not None:
         return target.usb_port
     template = config.deploy.bridge.usb_port_template
-    return _format_deploy_template(template, device=device) if template is not None else None
+    return template.format(device=device) if template is not None else None
 
 
 def bridge_ota_command(
@@ -392,15 +392,6 @@ def _bridge_deploy_target(config: StackConfig, device: str) -> BridgeDeployTarge
     return next(
         (target for target in config.deploy.bridge.devices if target.device == device), None
     )
-
-
-def _format_deploy_template(template: str, **values: str) -> str:
-    try:
-        return template.format(**values)
-    except (KeyError, ValueError) as exc:
-        raise StackConfigError(
-            "deploy bridge templates can only use the {device} placeholder."
-        ) from exc
 
 
 def _set_if_not_none(target: JsonObject, key: str, value: object | None) -> None:

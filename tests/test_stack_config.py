@@ -20,7 +20,7 @@ from lsh_stack_config.launcher import command_arg
 from lsh_stack_config.models import JsonObject, StackConfig
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import write_output_tree
-from lsh_stack_config.scaffold_templates import CORE_BOOTSTRAP_SCRIPT_TEMPLATE
+from lsh_stack_config.scaffold_templates import CORE_BASELINE, CORE_BOOTSTRAP_SCRIPT_TEMPLATE
 
 
 def test_lsh_stack_entrypoint_preserves_error_exit_code(
@@ -620,16 +620,19 @@ def test_stack_config_writes_node_red_gui_setup_guide(tmp_path: Path) -> None:
     assert (output_dir / "node-red-flow.json").is_file()
 
 
-def test_stack_config_derives_local_core_extra_script_and_preserves_base_scripts(
-    tmp_path: Path,
+@pytest.mark.parametrize("inherited", [False, True], ids=["add-core-hook", "inherit-core-hook"])
+def test_stack_config_preserves_base_scripts_and_adds_core_hook_once(
+    tmp_path: Path, *, inherited: bool
 ) -> None:
-    """Local lsh-core checkouts can append to unrelated base extra scripts."""
+    """Append the local hook only when the base project does not already provide it."""
+    hook = "pre:../lsh-core/tools/platformio_lsh_static_config.py"
     core_project = tmp_path / "lsh-core-personal"
     core_project.mkdir()
     (core_project / "platformio.ini").write_text(
-        """
+        f"""
         [common_base]
         extra_scripts =
+            {hook if inherited else ""}
             scripts/setup_build_actions.py
 
         [common_release]
@@ -665,7 +668,8 @@ def test_stack_config_derives_local_core_extra_script_and_preserves_base_scripts
 
     core_ini = (output_dir / "platformio-core.ini").read_text(encoding="utf-8")
     assert "extra_scripts =\n    ${common_release.extra_scripts}\n" in core_ini
-    assert "pre:../lsh-core/tools/platformio_lsh_static_config.py" in core_ini
+    assert (hook in core_ini) is not inherited
+    assert "post:../generated/platformio-core-targets.py" in core_ini
     assert ".pio/libdeps/core_panel/lsh-core/tools/platformio_lsh_static_config.py" not in core_ini
 
 
@@ -825,7 +829,12 @@ def test_stack_config_preserves_symlinked_core_config_paths(tmp_path: Path) -> N
 
 
 def test_stack_config_can_prepend_system_tools_for_core_builds(tmp_path: Path) -> None:
-    """The optional system-tool helper is generated only when explicitly requested."""
+    """Only the toolchain helper needs to run before inherited project scripts."""
+    project = tmp_path / "core"
+    project.mkdir()
+    (project / "platformio.ini").write_text(
+        "[env:release]\nextra_scripts = pre:board_setup.py\n", encoding="utf-8"
+    )
     config_path = _write_stack_config(
         tmp_path,
         """
@@ -835,6 +844,7 @@ def test_stack_config_can_prepend_system_tools_for_core_builds(tmp_path: Path) -
         [platformio]
         core_project = "core"
         core_prefer_system_tools = true
+        core_extra_script = "core/custom-platformio-core-system-tools.py"
         """,
     )
     config = load_stack_config(config_path)
@@ -848,8 +858,13 @@ def test_stack_config_can_prepend_system_tools_for_core_builds(tmp_path: Path) -
     helper_text = helper.read_text(encoding="utf-8")
 
     assert helper.is_file()
-    assert "pre:../generated/platformio-core-system-tools.py" in core_ini
-    assert "pre:.pio/libdeps/core_panel/lsh-core/tools/platformio_lsh_static_config.py" in core_ini
+    assert (
+        "extra_scripts =\n"
+        "    pre:../generated/platformio-core-system-tools.py\n"
+        "    ${env:release.extra_scripts}\n"
+        "    pre:custom-platformio-core-system-tools.py\n"
+        "    post:../generated/platformio-core-targets.py\n"
+    ) in core_ini
     assert "LSH_PLATFORMIO_SYSTEM_TOOL_DIRS" in helper_text
     compile(helper_text, str(helper), "exec")
 
@@ -910,54 +925,6 @@ def test_stack_config_requires_explicit_platformio_profiles(tmp_path: Path) -> N
         load_stack_config(missing_platformio)
     with pytest.raises(StackConfigError, match=r"exactly one platformio\.core_profiles"):
         load_stack_config(missing_default)
-
-
-def test_stack_config_does_not_duplicate_inherited_core_extra_script(tmp_path: Path) -> None:
-    """Existing base lsh-core scripts are inherited rather than emitted twice."""
-    core_project = tmp_path / "lsh-core-personal"
-    core_project.mkdir()
-    (core_project / "platformio.ini").write_text(
-        """
-        [common_base]
-        extra_scripts =
-            pre:../lsh-core/tools/platformio_lsh_static_config.py
-            scripts/setup_build_actions.py
-
-        [common_release]
-        extends = common_base
-        """,
-        encoding="utf-8",
-    )
-    core_tool = tmp_path / "lsh-core" / "tools" / "generate_lsh_static_config.py"
-    core_tool.parent.mkdir(parents=True)
-    core_tool.write_text("", encoding="utf-8")
-    (core_tool.parent / "platformio_lsh_static_config.py").write_text("", encoding="utf-8")
-    config_path = _write_stack_config(
-        tmp_path,
-        """
-        [core]
-        devices = "lsh_devices.toml"
-        tool = "lsh-core/tools/generate_lsh_static_config.py"
-
-        [platformio]
-        core_project = "lsh-core-personal"
-
-        [[platformio.core_profiles]]
-        name = "release"
-        extends = "common_release"
-        default = true
-        """,
-    )
-    config = load_stack_config(config_path)
-    stack = compose_stack(config, _starter_core_export())
-
-    output_dir = tmp_path / "generated"
-    write_output_tree(output_dir, config, stack)
-
-    core_ini = (output_dir / "platformio-core.ini").read_text(encoding="utf-8")
-    assert "${common_release.extra_scripts}" in core_ini
-    assert "post:../generated/platformio-core-targets.py" in core_ini
-    assert "pre:../lsh-core/tools/platformio_lsh_static_config.py" not in core_ini
 
 
 def test_stack_config_applies_bridge_define_overrides_without_duplicate_flags(
@@ -1155,7 +1122,7 @@ def test_lsh_stack_new_core_creates_standalone_core_project(tmp_path: Path) -> N
 
     platformio_ini = (project / "platformio.ini").read_text(encoding="utf-8")
     assert "extra_configs = generated/platformio-core.ini" in platformio_ini
-    assert "labodj/lsh-core @ ^4.0.3" in platformio_ini
+    assert f"labodj/lsh-core @ ^{CORE_BASELINE}" in platformio_ini
     assert "[env:core_panel]" in platformio_ini
 
     readme = (project / "README.md").read_text(encoding="utf-8")
@@ -1551,10 +1518,10 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     assert (core_project / "src" / "main.cpp").is_file()
     assert (core_project / "include" / "lsh_etl_profile_override.h").is_file()
     bridge_ini = (tmp_path / "lsh-bridge-personal" / "platformio.ini").read_text(encoding="utf-8")
-    assert "version = 5" in bridge_ini
+    assert "version = 6" in bridge_ini
     assert "ESP32Async/AsyncTCP @ ^3.5.0" in bridge_ini
-    assert "labodj/homie-v5 @ ^4.1.4" in bridge_ini
-    assert "labodj/lsh-bridge @ ^1.9.4" in bridge_ini
+    assert "labodj/homie-v5 @ ^4.1.5" in bridge_ini
+    assert "labodj/lsh-bridge @ ^1.9.6" in bridge_ini
     assert (tmp_path / "lsh-bridge-personal" / "src" / "main.cpp").is_file()
     assert (stack_project / "overrides" / "README.md").is_file()
     generated_readme = (stack_project / "generated" / "README.generated.md").read_text(

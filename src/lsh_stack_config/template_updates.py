@@ -76,13 +76,23 @@ def _save_manifest(root: Path, hashes: dict[str, str]) -> None:
     path = root / MANIFEST
     _safe_path(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-        temporary = Path(handle.name)
-        try:
-            handle.write(json.dumps({"schema": 1, "files": hashes}, indent=2) + "\n")
-            handle.close()
-            temporary.replace(path)
-        finally:
+    _atomic_write(path, json.dumps({"schema": 1, "files": hashes}, indent=2) + "\n")
+
+
+def _atomic_write(path: Path, content: str) -> None:
+    """Finish writing beside the destination before replacing its directory entry."""
+    temporary: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(content)
+        if path.exists():
+            temporary.chmod(path.stat().st_mode)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
             temporary.unlink(missing_ok=True)
 
 
@@ -128,7 +138,7 @@ def update_templates(config: StackConfig, *, action: str) -> int:
         copy.parent.mkdir(parents=True, exist_ok=True)
         with copy.open("x", encoding="utf-8") as handle:
             handle.write(current)
-        path.write_text(desired, encoding="utf-8")
+        _atomic_write(path, desired)
         hashes[str(path.relative_to(root))] = _digest(desired)
         sys.stdout.write(f"updated {path.relative_to(root)}; backup: {copy.relative_to(root)}\n")
     _save_manifest(root, hashes)

@@ -8,6 +8,7 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -27,7 +28,8 @@ from lsh_stack_config.models import BridgeOtaSettings, JsonObject, StackConfig
 from lsh_stack_config.operations import select_bridge_profile
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.paths import stack_config_path
-from lsh_stack_config.render import generated_file_problems, render_node_red_flow, write_output_tree
+from lsh_stack_config.render import generated_file_problems, write_output_tree
+from lsh_stack_config.render_node_red import render_node_red_flow
 from test_stack_config import _core_export
 
 
@@ -282,6 +284,43 @@ def test_node_red_flow_is_disabled_linked_and_secret_free(
     assert "password" not in json.dumps(flow)
 
 
+def test_generated_scripts_preserve_platformio_precedence_and_phases(
+    installation: tuple[StackConfig, JsonObject],
+) -> None:
+    """A lower-priority parent or a post hook cannot supply the needed pre hook."""
+    config, stack = installation
+    root = config.path.parent
+    project = root / "core/platformio.ini"
+    pre = "pre:scripts/lsh_core_bootstrap.py"
+    project.write_text(
+        project.read_text().replace(
+            "[common_release]\nextends = common_base",
+            f"[early]\nextra_scripts = {pre}\n"
+            "[late]\nextra_scripts = post:scripts/lsh_core_bootstrap.py\n"
+            "[common_release]\nextends = early, late",
+        )
+    )
+    bridge = root / "bridge/platformio.ini"
+    bridge.write_text(
+        bridge.read_text().replace("platformio.local*.ini", "platformio.local*.ini\n    board.ini")
+    )
+    (bridge.parent / "board.ini").write_text(
+        "[lsh_bridge_littlefs]\nextra_scripts = pre:board_setup.py\n"
+    )
+    out = root / "generated"
+    write_output_tree(out, config, stack)
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(out / "platformio-core.ini")
+    scripts = ini["env:core_panel"]["extra_scripts"].split()
+    assert "${common_release.extra_scripts}" in scripts
+    assert pre in scripts
+    ini.read(out / "platformio-bridge.ini")
+    assert ini["env:bridge_littlefs"]["extra_scripts"].split() == [
+        "${lsh_bridge_littlefs.extra_scripts}",
+        "post:../generated/platformio-bridge-targets.py",
+    ]
+
+
 def test_template_update_backup_and_custom_preservation(
     installation: tuple[StackConfig, JsonObject], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -303,6 +342,32 @@ def test_template_update_backup_and_custom_preservation(
     assert backups[0].read_text(encoding="utf-8") == before
     assert template_updates.update_templates(config, action="apply") == 1
     assert list((root / ".lsh-stack/backups").glob("*/core/src/main.cpp")) == backups
+
+
+def test_interrupted_template_replace_preserves_original(
+    installation: tuple[StackConfig, JsonObject], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed replacement leaves a usable original and can be retried."""
+    config, _ = installation
+    target = config.path.parent / "core/src/main.cpp"
+    original_entries = set(target.parent.iterdir())
+    target.chmod(0o640)
+    original = target.read_bytes()
+    desired = "// replacement\n"
+    monkeypatch.setattr(template_updates, "CORE_MAIN_TEMPLATE", desired)
+
+    def fail_replace(_source: Path, _destination: Path) -> Path:
+        raise OSError("replacement interrupted")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "replace", fail_replace)
+        with pytest.raises(OSError, match="replacement interrupted"):
+            template_updates.update_templates(config, action="apply")
+    assert target.read_bytes() == original
+    assert set(target.parent.iterdir()) == original_entries
+    assert template_updates.update_templates(config, action="apply") == 0
+    assert target.read_text() == desired
+    assert target.stat().st_mode & 0o777 == 0o640
 
 
 def test_template_update_unknown_original_and_symlink_are_not_overwritten(
@@ -835,3 +900,39 @@ def test_option_like_key_and_public_id_are_passed_as_data(
     tool.touch()
     assert cli.main(["bridge", "diagnose", "--dry-run", "--", "-cabinet"]) == 0
     assert "-- --help" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fail_at", ["upload", "probe", None])
+def test_verified_ota_stops_before_next_device(
+    installation: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    fail_at: str | None,
+) -> None:
+    """Verify each successful upload and stop on the first failure."""
+    config, _ = installation
+    firmware = config.path.parent / "bridge/.pio/build/bridge_littlefs/firmware.bin"
+    firmware.parent.mkdir(parents=True)
+    firmware.write_bytes(b"firmware")
+    calls = []
+
+    def run(command: list[str], **_kwargs: object) -> int:
+        kind = "probe" if "--script" in command else "upload" if "--config" in command else "build"
+        calls.append(kind)
+        return int(kind == fail_at)
+
+    monkeypatch.setattr(cli, "run_or_print", run)
+    monkeypatch.setattr(cli, "required_platformio_invocation", lambda **_kw: ["platformio"])
+    assert cli.main(["ota", "--all", "--verify"]) == int(fail_at is not None)
+    expected = ["build", "upload", "probe", "upload", "probe"]
+    assert calls == (expected[: expected.index(fail_at) + 1] if fail_at else expected)
+
+
+@pytest.mark.usefixtures("mixed_installation")
+def test_verified_ota_failure_stops_later_hardware_profiles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A first-profile failure must not start a build for the second family."""
+    run_profile = Mock(return_value=1)
+    monkeypatch.setattr(cli, "_ota_profile", run_profile)
+    assert cli.main(["ota", "--all", "--verify-mirror", "--dry-run"]) == 1
+    run_profile.assert_called_once()

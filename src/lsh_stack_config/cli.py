@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
@@ -205,6 +206,20 @@ Examples:
         type=Path,
         default=None,
         help="explicit config path (otherwise search this directory and its parents)",
+    )
+    verification = ota.add_mutually_exclusive_group()
+    verification.add_argument(
+        "--verify",
+        action="store_const",
+        const="controller",
+        help="require a live synchronized controller after each OTA (requires uv)",
+    )
+    verification.add_argument(
+        "--verify-mirror",
+        dest="verify",
+        action="store_const",
+        const="mirror",
+        help="also compare every Homie actuator with the packed controller state",
     )
     ota.add_argument("--dry-run", action="store_true", help="print commands without running them")
     ota.add_argument("--list-devices", action="store_true", help="print bridge device ids and exit")
@@ -491,7 +506,9 @@ def _print_setup_report(
 
 def _validate_ota_selection(args: argparse.Namespace) -> None:
     """Reject ambiguous selectors before invoking the generator or any subprocess."""
-    if args.list_devices and (args.device_args or args.all_devices or args.debug or args.profile):
+    if args.list_devices and (
+        args.device_args or args.all_devices or args.debug or args.profile or args.verify
+    ):
         raise StackConfigError("ota --list-devices does not accept target/profile options.")
     if not args.list_devices and (bool(args.device_args) == args.all_devices):
         raise StackConfigError("choose DEVICE or --all, not both; see ota --list-devices.")
@@ -514,10 +531,15 @@ def _ota(args: argparse.Namespace) -> int:
     for profile in groups:
         if not profile.ota:
             raise StackConfigError(f"bridge profile {profile.name} has ota = false.")
-    results = [
-        _ota_profile(args, config, stack, profile, devices) for profile, devices in groups.items()
-    ]
-    return 1 if any(results) else 0
+    if args.verify and not args.dry_run and not shutil.which("uv"):
+        raise StackConfigError("ota --verify requires uv to run the MQTT probe.")
+    failed = False
+    for profile, devices in groups.items():
+        if _ota_profile(args, config, stack, profile, devices):
+            if args.verify:
+                return 1
+            failed = True
+    return int(failed)
 
 
 def _ota_profile(
@@ -570,21 +592,47 @@ def _ota_profile(
             device=mqtt_device_name(stack, device),
             firmware=firmware,
         )
-        result = run_or_print(command, dry_run=args.dry_run, env=env)
-        if result != 0:
+        result, state = _upload_and_verify(args, command, ota_config, device, env)
+        if result:
             failures += 1
-        state = (
-            "planned"
-            if args.dry_run
-            else "OK (updated or already current)"
-            if result == 0
-            else f"FAILED ({result})"
-        )
         outcomes.append(f"- {device}: {state}")
+        if args.verify and result:
+            break
 
     sys.stdout.write("OTA summary:\n" + "\n".join(outcomes) + "\n")
 
     return 1 if failures else 0
+
+
+def _upload_and_verify(
+    args: argparse.Namespace,
+    command: list[str],
+    ota_config: Path,
+    device: str,
+    env: dict[str, str] | None,
+) -> tuple[int, str]:
+    """Report upload and post-boot failures separately so operators know which step failed."""
+    result = run_or_print(command, dry_run=args.dry_run, env=env)
+    if result:
+        return result, f"FAILED ({result}) during upload"
+    if args.verify:
+        verify_command = [
+            "uv",
+            "run",
+            "--no-project",
+            "--script",
+            str(ota_config.with_name("bridge-verify.py")),
+            str(ota_config),
+            str(ota_config.with_name("lsh-stack-config.json")),
+            device,
+            args.verify,
+        ]
+        result = run_or_print(verify_command, dry_run=args.dry_run, env=env)
+        if result:
+            return result, f"upload OK, verification FAILED ({result})"
+    if args.dry_run:
+        return 0, "planned"
+    return 0, f"OK ({args.verify} verified)" if args.verify else "OK (updated or already current)"
 
 
 def _bridge_ota_command_args(

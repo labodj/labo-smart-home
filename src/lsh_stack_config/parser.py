@@ -390,7 +390,7 @@ def _parse_bridge_deploy(table: TomlTable) -> BridgeDeploySettings:
             ),
         ),
         usb_port_template=(
-            _required_string(table["usb_port_template"], "deploy.bridge.usb_port_template")
+            _usb_port_template(table["usb_port_template"])
             if "usb_port_template" in table and table["usb_port_template"] is not None
             else None
         ),
@@ -401,6 +401,15 @@ def _parse_bridge_deploy(table: TomlTable) -> BridgeDeploySettings:
         ),
         devices=tuple(devices),
     )
+
+
+def _usb_port_template(value: object) -> str:
+    field = "deploy.bridge.usb_port_template"
+    template = _required_string(value, field)
+    # Accept literal text and escaped braces, plus exactly the named placeholder.
+    if not re.fullmatch(r"(?:[^{}]|\{\{|\}\}|\{device\})*", template):
+        _fail(f"{field}: {template!r} is invalid. Use {{device}} as the placeholder.")
+    return template
 
 
 def _parse_bridge_ota(table: TomlTable) -> BridgeOtaSettings:

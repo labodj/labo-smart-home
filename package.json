@@ -27,7 +27,7 @@
     }
   },
   "devDependencies": {
-    "labo-smart-home-coordinator": "^1.2.4",
+    "labo-smart-home-coordinator": "^1.2.5",
     "markdownlint-cli2": "^0.24.0",
     "prettier": "^3.9.10"
   }

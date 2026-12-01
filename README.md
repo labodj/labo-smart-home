@@ -12,6 +12,7 @@ the new state over MQTT. In the starter, the button is `wall_button` and the rel
 
 - [Try a simulated button press without hardware](#try-it-without-hardware)
 - [Connect your first controller and bridge](./GETTING_STARTED.md)
+- [Make your first change to the stack generator](./GENERATOR_ARCHITECTURE.md#your-first-change)
 
 ## Try it without hardware
 

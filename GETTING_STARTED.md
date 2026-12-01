@@ -24,9 +24,9 @@ assigned to them. With the default device `panel`, look for:
 | Bridge firmware                           | `bridge/.pio/build/bridge_littlefs/firmware.bin` |
 | Deployment instructions for these devices | `generated/README.generated.md`                  |
 
-The stack starter currently requests `labodj/lsh-core @ ^4.0.3`. PlatformIO can also use
-the installation managed by VS Code. If a build fails, correct the first reported error
-and rerun `python lsh-stack.pyz setup`.
+Find the requested `labodj/lsh-core` version in your project’s `core/platformio.ini`.
+PlatformIO can also use the installation managed by VS Code. If a build fails, correct
+the first reported error and rerun `python lsh-stack.pyz setup`.
 
 ## Match the example to your wiring
 

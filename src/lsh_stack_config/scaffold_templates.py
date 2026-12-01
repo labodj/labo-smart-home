@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from . import __version__
 
-TEMPLATE_VERSION = 5
-CORE_BASELINE = "4.0.3"
+TEMPLATE_VERSION = 6
+CORE_BASELINE = "4.0.4"
 
 STACK_TEMPLATE = (
     "#:schema https://raw.githubusercontent.com/labodj/labo-smart-home/"
@@ -242,8 +242,8 @@ lib_ldf_mode = deep
 lib_compat_mode = strict
 lib_deps =
     ESP32Async/AsyncTCP @ ^3.5.0
-    labodj/homie-v5 @ ^4.1.4
-    labodj/lsh-bridge @ ^1.9.4
+    labodj/homie-v5 @ ^4.1.5
+    labodj/lsh-bridge @ ^1.9.6
 build_unflags =
     -std=gnu++11 -std=gnu++17 -std=gnu++20 -std=gnu++23
 build_flags =

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import configparser
+import glob
 import os
 from pathlib import Path
 
@@ -17,23 +18,54 @@ def load_platformio_config(path: Path) -> configparser.ConfigParser:
     return parser
 
 
-def read_platformio_config(project_dir: Path | None) -> configparser.ConfigParser | None:
+def read_platformio_config(
+    project_dir: Path | None, *, include_fragments: bool = False
+) -> configparser.ConfigParser | None:
     """Best-effort PlatformIO config read for optional introspection."""
     if project_dir is None:
         return None
     try:
-        return load_platformio_config(project_dir / "platformio.ini")
+        main = project_dir / "platformio.ini"
+        parser = load_platformio_config(main)
+        if include_fragments:
+            _read_fragments(parser, project_dir, {main.resolve()})
     except PLATFORMIO_CONFIG_ERRORS:
         return None
+    return parser
 
 
-def inherited_option_values(
-    parser: configparser.ConfigParser,
-    section: str,
-    option: str,
-) -> list[str]:
-    """Return option values from a section or its PlatformIO `extends` chain."""
-    return _inherited_option_values(parser, section, option, visited=set())
+def _read_fragments(parser: configparser.ConfigParser, project: Path, seen: set[Path]) -> None:
+    """Load extra configs in declaration order, resolving paths from the project root."""
+    includes = parser.get("platformio", "extra_configs", fallback="")
+    for pattern in section_refs(includes):
+        for name in glob.iglob(str(project / Path(pattern).expanduser()), recursive=True):  # noqa: PTH207 (absolute patterns)
+            path = Path(name).resolve()
+            if path in seen or not path.is_file():
+                continue
+            seen.add(path)
+            parser.read(path, encoding="utf-8")
+            if parser.get("platformio", "extra_configs", fallback="") != includes:
+                _read_fragments(parser, project, seen)
+
+
+def inherited_extra_scripts(
+    parser: configparser.ConfigParser | None, section: str
+) -> tuple[str, list[str]]:
+    """Resolve the winning extra_scripts option as PlatformIO would for a child env."""
+    if parser is None:
+        return section, []
+    # The last parent wins; [env] supplies defaults only after all explicit bases.
+    pending = [section]
+    visited: set[str] = set()
+    while pending:
+        parent = pending.pop()
+        if parent in visited:
+            continue
+        visited.add(parent)
+        if parser.has_option(parent, "extra_scripts"):
+            return section, option_values(parser.get(parent, "extra_scripts"))
+        pending.extend(section_refs(parser.get(parent, "extends", fallback="")))
+    return "env", option_values(parser.get("env", "extra_scripts", fallback=""))
 
 
 def option_values(raw: str) -> list[str]:
@@ -46,18 +78,9 @@ def section_refs(raw: str) -> list[str]:
     return [item.strip() for line in raw.splitlines() for item in line.split(",") if item.strip()]
 
 
-def script_entry_present(script_entry: str, entries: list[str]) -> bool:
-    """Compare PlatformIO script entries while ignoring `pre:` and `post:` prefixes."""
-    return script_path(script_entry) in {script_path(entry) for entry in entries}
-
-
-def script_path(entry: str) -> str:
-    """Return the path part of a PlatformIO extra script entry."""
-    normalized = entry.strip()
-    for prefix in ("pre:", "post:"):
-        if normalized.startswith(prefix):
-            return normalized.removeprefix(prefix)
-    return normalized
+def script_with_phase(entry: str) -> str:
+    """PlatformIO runs an unprefixed extra script in the post phase."""
+    return entry if entry.startswith(("pre:", "post:")) else f"post:{entry}"
 
 
 def path_for_platformio(path: Path, project_dir: Path | None) -> str:
@@ -88,25 +111,3 @@ def extra_configs_include(project: Path, fragment: Path, extra_configs: list[str
         if candidate.resolve() == expected:
             return True
     return False
-
-
-def _inherited_option_values(
-    parser: configparser.ConfigParser,
-    section: str,
-    option: str,
-    *,
-    visited: set[str],
-) -> list[str]:
-    if section in visited:
-        return []
-    visited.add(section)
-
-    if not parser.has_section(section):
-        return []
-    if parser.has_option(section, option):
-        return option_values(parser.get(section, option, fallback=""))
-
-    values: list[str] = []
-    for parent in section_refs(parser.get(section, "extends", fallback="")):
-        values.extend(_inherited_option_values(parser, parent, option, visited=visited))
-    return values

@@ -449,6 +449,18 @@ each binary to its matching devices; an incompatible explicit `--profile` fails 
 building or uploading. Devices without `profiles` retain the unrestricted behavior and
 the stack-wide default.
 
+Use `lsh-stack ota --all --verify` to check each controller before updating the next
+bridge. After the Homie updater succeeds, the launcher sends a service ping and waits up
+to 60 seconds for a fresh reply from that bridge reporting a connected, synchronized
+controller. An upload or verification failure stops the sequence, including later
+hardware profiles. The probe supports JSON and MsgPack and uses the configured broker
+credentials and TLS settings. Install `uv` for this option. The probe does not send
+actuator commands.
+
+Use `--verify-mirror` for installations where you also want to check the published
+actuator states. It runs the controller check, waits for Homie `ready` and compares each
+actuator's Homie value with its bit in the controller state snapshot.
+
 For the first flash, use PlatformIO Upload on the selected firmware profile:
 
 - Project Tasks -> `bridge_littlefs` -> Upload
