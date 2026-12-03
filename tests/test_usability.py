@@ -902,6 +902,24 @@ def test_option_like_key_and_public_id_are_passed_as_data(
     assert "-- --help" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("command", ["core", "bridge"])
+@pytest.mark.usefixtures("installation")
+def test_device_list_after_option_terminator(command: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Treat option-like names after -- as devices for both build commands."""
+    handler = Mock(return_value=0)
+    monkeypatch.setattr(cli, f"_{command}", handler)
+    assert cli.main([command, "build", "--dry-run", "--", "-cabinet", "--all"]) == 0
+    args = handler.call_args.args[0]
+    assert args.devices == ["-cabinet", "--all"]
+    assert args.dry_run
+    assert not args.all_devices
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main([command, "build", "--unknown", "--", "-cabinet"])
+    assert exc.value.code == 2
+    handler.assert_called_once()
+
+
 @pytest.mark.parametrize("fail_at", ["upload", "probe", None])
 def test_verified_ota_stops_before_next_device(
     installation: tuple[StackConfig, JsonObject],

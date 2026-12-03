@@ -51,7 +51,13 @@ DEFAULT_OUTPUT_DIR = Path("generated")
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the ``lsh-stack`` command."""
     parser = _parser()
-    args = parser.parse_args(argv)
+    args, remaining = parser.parse_known_args(argv)
+    # Python 3.11 can leave the entire "-- DEVICE..." suffix unconsumed after
+    # an action and an option (e.g. bridge diagnose --dry-run -- -cabinet).
+    if args.command in {"core", "bridge"} and remaining[:1] == ["--"]:
+        args.devices.extend(remaining[1:])
+    elif remaining:
+        parser.error(f"unrecognized arguments: {' '.join(remaining)}")
     handlers = {
         "new": _new,
         "new-core": _new_core,
