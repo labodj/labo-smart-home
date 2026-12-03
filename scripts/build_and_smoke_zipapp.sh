@@ -38,7 +38,18 @@ cp "$archive" "$tmpdir/lsh-stack.pyz"
   python lsh-stack.pyz explain panel
   python - <<'PY'
 import json
+import shlex
+import subprocess
 from pathlib import Path
+
+# Exercise the exact USB commands printed for a starter with no configured ports.
+guide = Path("generated/README.generated.md").read_text()
+commands = [shlex.split(line) for line in guide.splitlines() if " upload panel --port PORT" in line]
+assert len(commands) == 2, commands
+for args, target in zip(commands, ("core", "bridge"), strict=True):
+    assert args[-5:] == [target, "upload", "panel", "--port", "PORT"], args
+    args.insert(args.index("upload"), "--dry-run")
+    subprocess.run(args, check=True)
 
 export = json.loads(Path("generated/lsh-stack-config.json").read_text())
 topics = export["coordinator"]["subscriptions"]

@@ -12,13 +12,18 @@ The split is intentional:
 
 ## Choose Your Path
 
-Use the configurator path when you want one source of truth for the whole stack:
+Start in the installation created by the [Quick Start](./README.md#quick-start). Run the
+examples from the folder containing `lsh-stack.pyz` and `lsh_stack.toml`. An installed
+Python package provides the equivalent `lsh-stack` command. From a source checkout, use
+Python and the path to its `lsh-stack.py`.
 
-1. edit `core/lsh_devices.toml` for the controller topology;
-2. edit `lsh_stack.toml` for MQTT, bridge deployment, coordinator and Node-RED choices;
-3. run `lsh-stack generate`;
-4. include the generated PlatformIO fragments and copy the generated coordinator or
-   Node-RED values.
+1. Edit `core/lsh_devices.toml` for the controller topology.
+2. Edit `lsh_stack.toml` for MQTT, bridge deployment and coordination.
+3. Run `python lsh-stack.pyz setup` to install dependencies, generate files and build
+   the firmware. The starter already includes the generated PlatformIO fragments.
+4. For orchestration, choose the generated coordinator config or import the generated
+   Node-RED flow. See
+   [Choose one orchestration runtime](./GETTING_STARTED.md#choose-one-orchestration-runtime).
 
 Use the manual path when you only need one library, or when an existing installation
 already owns its build files. In that case you configure each project directly:
@@ -33,15 +38,13 @@ your installation repository. Generated commands show the config files they use.
 
 ## Quick Start
 
-Start in the installation created by the [Quick Start](./README.md#quick-start). The
-release launcher is now in this folder. For the assisted starter, add `--interactive` to
-the initial `new` command. Where this reference uses `lsh-stack`, substitute
-`python lsh-stack.pyz` from the installation root.
+For the assisted starter, add `--interactive` to the initial `new` command.
 
 The starter project has two normal PlatformIO projects, disposable generated files in
 `generated/` and persistent local notes or manual extensions in `overrides/`. When you
-already have an existing `lsh_stack.toml` plus `lsh_devices.toml`, `lsh-stack setup` can
-create the missing core/bridge PlatformIO shells from those paths.
+already have an existing `lsh_stack.toml` plus `lsh_devices.toml`,
+`python lsh-stack.pyz setup` can create the missing core/bridge PlatformIO shells from
+those paths.
 
 ```text
 my-lsh-installation/
@@ -108,34 +111,33 @@ The output directory contains:
 - `deploy-plan.json`: exact PlatformIO commands for tools and scripts;
 - `README.generated.md`: short generated guide for the current stack.
 
-Use `python /path/to/labo-smart-home/lsh-stack.py check` in CI or before a firmware
-build. It validates the TOML, asks `lsh-core` for the controller contract, verifies
-names and prints a compact bring-up report.
+Use `python lsh-stack.pyz check` in CI or before a firmware build. It validates the
+TOML, asks `lsh-core` for the controller contract, verifies names and prints a compact
+bring-up report.
 
-Use `python /path/to/labo-smart-home/lsh-stack.py doctor` when something fails and you
-want the likely fix in plain language. Use
-`python /path/to/labo-smart-home/lsh-stack.py explain <device>` to inspect the
-controller environment, bridge environments, MQTT topics, build flags and coordinator
-entry for one controller.
+Use `python lsh-stack.pyz doctor` when something fails and you want the likely fix in
+plain language. Use `python lsh-stack.pyz explain <device>` to inspect the controller
+environment, bridge environments, MQTT topics, build flags and coordinator entry for one
+controller.
 
 ## Daily Operations
 
-These examples use the installed `lsh-stack` command; the zipapp supports exactly the
-same arguments. Replace `panel` and the serial port with your real device.
+Choose the command for your task. Replace `panel` and the serial port with your real
+device.
 
 ```bash
-lsh-stack core list
-lsh-stack core build --all --debug
-lsh-stack core upload panel --port /dev/ttyACM0
-lsh-stack bridge list
-lsh-stack bridge build --debug
-lsh-stack bridge clean
-lsh-stack bridge upload panel --port /dev/ttyUSB0
-lsh-stack bridge monitor panel --port /dev/ttyUSB0
-lsh-stack ota panel --dry-run
-lsh-stack ota panel --debug
-lsh-stack ota --all
-lsh-stack bridge diagnose --all --duration 30
+python lsh-stack.pyz core list
+python lsh-stack.pyz core build --all --debug
+python lsh-stack.pyz core upload panel --port /dev/ttyACM0
+python lsh-stack.pyz bridge list
+python lsh-stack.pyz bridge build --debug
+python lsh-stack.pyz bridge clean
+python lsh-stack.pyz bridge upload panel --port /dev/ttyUSB0
+python lsh-stack.pyz bridge monitor panel --port /dev/ttyUSB0
+python lsh-stack.pyz ota panel --dry-run
+python lsh-stack.pyz ota panel --debug
+python lsh-stack.pyz ota --all
+python lsh-stack.pyz bridge diagnose --all --duration 30
 ```
 
 Devices assigned the same bridge firmware profile share its binary. `bridge build`
@@ -449,13 +451,13 @@ each binary to its matching devices; an incompatible explicit `--profile` fails 
 building or uploading. Devices without `profiles` retain the unrestricted behavior and
 the stack-wide default.
 
-Use `lsh-stack ota --all --verify` to check each controller before updating the next
-bridge. After the Homie updater succeeds, the launcher sends a service ping and waits up
-to 60 seconds for a fresh reply from that bridge reporting a connected, synchronized
-controller. An upload or verification failure stops the sequence, including later
-hardware profiles. The probe supports JSON and MsgPack and uses the configured broker
-credentials and TLS settings. Install `uv` for this option. The probe does not send
-actuator commands.
+Use `python lsh-stack.pyz ota --all --verify` to check each controller before updating
+the next bridge. After the Homie updater succeeds, the launcher sends a service ping and
+waits up to 60 seconds for a fresh reply from that bridge reporting a connected,
+synchronized controller. An upload or verification failure stops the sequence, including
+later hardware profiles. The probe supports JSON and MsgPack and uses the configured
+broker credentials and TLS settings. Install `uv` for this option. The probe does not
+send actuator commands.
 
 Use `--verify-mirror` for installations where you also want to check the published
 actuator states. It runs the controller check, waits for Homie `ready` and compares each
@@ -506,12 +508,13 @@ otherwise from `[mqtt].homie_base_path`. Use `broker_password_env` or
 helper reads the environment variable at execution time, so secrets do not appear in
 generated PlatformIO commands.
 
-For interactive use, prefer `lsh-stack ota panel`: if `broker_password_env` is
-configured and the variable is missing, it prompts for the password before building. For
-automation, set the environment variable with your shell or CI secret mechanism.
-`lsh-stack ota --all --dry-run` prints the build and upload commands without requiring
-PlatformIO or the password. Relative TLS certificate/key paths are resolved against the
-directory containing `lsh_stack.toml`, independent of the shell's current directory.
+For interactive use, prefer `python lsh-stack.pyz ota panel`: if `broker_password_env`
+is configured and the variable is missing, it prompts for the password before building.
+For automation, set the environment variable with your shell or CI secret mechanism.
+`python lsh-stack.pyz ota --all --dry-run` prints the build and upload commands without
+requiring PlatformIO or the password. Relative TLS certificate/key paths are resolved
+against the directory containing `lsh_stack.toml`, independent of the shell's current
+directory.
 
 Build-all stays a direct PlatformIO CLI command to avoid nested PlatformIO runs from
 inside a custom target:
@@ -546,34 +549,21 @@ There is no implicit config lookup: generated PlatformIO targets pass the same
 one run, pass normal Homie OTA arguments after `bridge-ota.py`; CLI arguments override
 values from the JSON config.
 
-Configure friendly USB upload environments in TOML:
+To remember a USB port in the default starter, add or edit this table in
+`lsh_stack.toml`. Replace the port with the one reported by `platformio device list`.
 
 ```toml
-[platformio]
-core_project = "../core"
-bridge_project = "../bridge"
-
-[[platformio.core_profiles]]
-name = "release"
-extends = "env:release"
-default = true
-
-[[platformio.bridge_profiles]]
-name = "release"
-extends = "env:release"
-default = true
-
-[deploy.bridge.devices.j1]
+[deploy.bridge.devices.panel]
 usb_port = "/dev/ttyUSB0"
 ```
 
-With a `usb_port` or `usb_port_template`, the generator adds explicit USB upload
-environments such as `bridge_littlefs_usb_j1` and records the exact commands in
-`deploy-plan.json`. Without a configured port, the per-device USB environment and
-command are `null`. When USB is the default method, `defaultUploadCommand` is also
-`null` until a port is configured. For a one-time upload use
-`lsh-stack bridge upload DEVICE --port PORT`. A profile-level PlatformIO upload remains
-available for manual use.
+From the installation root run `python lsh-stack.pyz generate`. Open
+`generated/deploy-plan.json` and look for `bridge_littlefs_usb_panel`, the target for
+the starter's `littlefs` profile. A device named `j1` assigned the `release` profile
+gets `bridge_release_usb_j1`. A `usb_port_template` can also supply the port. Without a
+port, the device-specific USB environment and command are `null`. For a one-time upload,
+use `python lsh-stack.pyz bridge upload panel --port PORT` with the actual port. Use
+`--dry-run` before `upload` to preview the command.
 
 If your project uses a custom base section, point the generated environments at it:
 
@@ -637,8 +627,8 @@ when your toolchain lives elsewhere, set `LSH_PLATFORMIO_SYSTEM_TOOL_DIRS` to an
 compiler, linker, board and package choices in `core/platformio.ini`; the stack only
 generates the small cross-platform PATH hook.
 
-Use `lsh-stack doctor --strict` in CI or before a release when warnings should fail the
-command instead of being printed as operator guidance.
+Use `python lsh-stack.pyz doctor --strict` in CI or before a release when warnings
+should fail the command instead of being printed as operator guidance.
 
 ## Persistent Overrides
 
@@ -721,9 +711,9 @@ in their own integration layer.
 ## Working with local firmware libraries
 
 ```bash
-lsh-stack dev local
-lsh-stack dev status
-lsh-stack dev release
+python lsh-stack.pyz dev local
+python lsh-stack.pyz dev status
+python lsh-stack.pyz dev release
 ```
 
 `local` finds `lsh-core`, `lsh-bridge` and `homie-esp8266` beside the installation; use

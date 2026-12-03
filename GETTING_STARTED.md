@@ -61,13 +61,22 @@ Run `python lsh-stack.pyz setup` again after editing. Use
 1. Check the board, pin assignments and UART levels against the
    [hardware overview](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface). The
    reference pair uses a Controllino Maxi and an ESP32 DevKit.
-2. Follow the USB instructions in `generated/README.generated.md` for that device and
-   port. On first boot, connect to the bridge's `LaboSmartHome-<hardware ID>` Wi-Fi
-   network and open `http://192.168.123.1/`. Enter the installation Wi-Fi and MQTT
-   broker settings. Set **Device ID** to the controller's public name, `panel` in the
-   starter. Save and reconnect your computer to its usual Wi-Fi.
+2. From the installation root, run `platformio device list` before and after connecting
+   one board. Replace `PORT` below with its port (for example `COM3` on Windows). Run
+   only the matching command. Repeat for the other board. Use your device key in place
+   of `panel` if you renamed it. Each upload should finish with `SUCCESS`.
+
+   ```bash
+   python lsh-stack.pyz core upload panel --port PORT
+   python lsh-stack.pyz bridge upload panel --port PORT
+   ```
+
+3. On first boot, connect to the bridge's `LaboSmartHome-<hardware ID>` Wi-Fi network
+   and open `http://192.168.123.1/`. Enter the installation Wi-Fi and MQTT broker
+   settings. Set **Device ID** to the controller's public name, `panel` in the starter.
+   Save and reconnect your computer to its usual Wi-Fi.
    [Homie configuration portal](https://github.com/labodj/homie-esp8266/blob/develop/docs/advanced-usage/ui-bundle.md).
-3. Subscribe to the topics below. With the starter, press `wall_button` once. The
+4. Subscribe to the topics below. With the starter, press `wall_button` once. The
    controller toggles relay `light` locally. With only that relay configured, a decoded
    state payload with `s: [1]` shows it on and `s: [0]` shows it off. The Homie root is
    `homie/` and the composer's `mqtt.homie_base_path` is `homie/5/`.

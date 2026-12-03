@@ -288,6 +288,42 @@ def _readme_platformio_cli_section(ctx: _GeneratedReadmeContext) -> list[str]:
                 "",
             ]
         )
+    lines.extend(
+        [
+            "## First USB upload",
+            "",
+            "From the stack project root, run `platformio device list` before and after "
+            "connecting one board. Replace `PORT` with the port that appeared "
+            "(for example `/dev/ttyUSB0` or `COM3`). Choose the command for the "
+            "connected board and device. Insert `--dry-run` before `upload` to preview it.",
+            "",
+        ]
+    )
+    for target, devices in (("core", ctx.plan.core_devices), ("bridge", ctx.plan.bridge_devices)):
+        if not devices:
+            continue
+        lines.extend(["Controller" if target == "core" else "Bridge", "", "```bash"])
+        lines.extend(
+            stack_command(
+                target,
+                ctx.config,
+                "upload",
+                *device_arguments(device, "--port", "PORT"),
+                config_base_dir=ctx.stack_root,
+            )
+            for device in devices
+        )
+        lines.extend(["```", ""])
+    lines.extend(
+        [
+            "Wait for PlatformIO to report `SUCCESS` for each upload. After first boot, "
+            "provision the bridge's Wi-Fi and MQTT connection and "
+            "[check the live controller link]"
+            "(https://github.com/labodj/labo-smart-home/blob/main/GETTING_STARTED.md"
+            "#connect-one-controller-and-bridge).",
+            "",
+        ]
+    )
     if ctx.plan.usb_devices:
         lines.extend(
             [

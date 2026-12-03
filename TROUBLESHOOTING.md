@@ -155,6 +155,11 @@ Check first:
 - `CONFIG_MSG_PACK` in `lsh-core`
 - `CONFIG_MSG_PACK_ARDUINO` in `lsh-bridge`
 - bridge UART pin settings
+- the controller's public name and the bridge's compiled `CONFIG_MAX_NAME_LENGTH`. The
+  log `Device name is too long for this bridge build.` means the bridge rejected the
+  topology.
+  [Match the bridge capacities to the controller](https://github.com/labodj/lsh-bridge/blob/main/docs/compile-time-configuration.md#first-bring-up-baseline)
+  and rebuild the bridge.
 
 This is the classic "bridge is reachable, controller is not" case.
 
