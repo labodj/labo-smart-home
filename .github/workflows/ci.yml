@@ -10,7 +10,7 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 permissions:
   contents: read
@@ -23,36 +23,37 @@ jobs:
 
     steps:
       - name: Checkout labo-smart-home
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: labo-smart-home
 
       - name: Checkout lsh-core contract provider
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: labodj/lsh-core
+          ref: c3bab139fb2fc204b832d8a4f7c5b61e590824e1 # lsh-core v4.0.4
           path: lsh-core
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "lts/*"
           cache: npm
           cache-dependency-path: labo-smart-home/package-lock.json
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
-          python-version: "3.12"
+          python-version: "3.11"
 
       - name: Install uv
-        run: python3 -m pip install --upgrade pip uv
+        run: python3 -m pip install uv==0.13.10
 
       - name: Install PlatformIO Core
-        run: python3 -m pip install --upgrade platformio
+        run: python3 -m pip install "platformio==6.2.0"
 
       - name: Cache uv
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: ~/.cache/uv
           key: ${{ runner.os }}-uv-${{ hashFiles('labo-smart-home/uv.lock') }}
@@ -92,6 +93,14 @@ jobs:
         working-directory: labo-smart-home
         run: npm run smoke:firmware
 
+      - name: Save tested release launcher
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: launcher
+          path: labo-smart-home/dist/lsh-stack.pyz
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
     needs: quality
@@ -103,17 +112,14 @@ jobs:
 
     steps:
       - name: Checkout labo-smart-home
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: labo-smart-home
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
-
-      - name: Install PlatformIO Core
-        run: python3 -m pip install --upgrade platformio
 
       - name: Verify package version matches tag
         working-directory: labo-smart-home
@@ -131,12 +137,14 @@ jobs:
             exit 1
           fi
 
-      - name: Build and smoke-test lsh-stack.pyz
-        working-directory: labo-smart-home
-        run: ./scripts/build_and_smoke_zipapp.sh
+      - name: Download tested launcher
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: launcher
+          path: labo-smart-home/dist
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: labo-smart-home ${{ github.ref_name }}
           generate_release_notes: true
