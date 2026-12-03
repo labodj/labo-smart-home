@@ -1,22 +1,26 @@
 # Labo Smart Home
 
-Labo Smart Home (`LSH`) is a wired, local-first home automation stack for installations
-where wall buttons, relays, and indicator LEDs need to remain responsive, predictable,
-and under local control.
+Labo Smart Home (LSH) lets wired wall buttons operate lights and relays even when Wi-Fi
+goes down. You can also see their state and control them from automation software.
 
 [![Inside the reference panel, with the Controllino Maxi and its ESP32 bridge](./assets/photos/current-panel-preview.jpg)](./assets/photos/current-panel-overview.jpg)
 
 Press a wall button and the controller switches its relay locally. The ESP32 publishes
-the new state over MQTT. In the starter, the button is `wall_button` and the relay is
-`light`.
+the new state to an MQTT broker, the service that passes messages between devices and
+apps. In the starter, the button is `wall_button` and the relay is `light`.
 
-- [Try a simulated button press without hardware](#try-it-without-hardware)
-- [Connect your first controller and bridge](./GETTING_STARTED.md)
-- [Make your first change to the stack generator](./GENERATOR_ARCHITECTURE.md#your-first-change)
+- **Try it on your computer.** [Simulate a button press](#try-it-without-hardware) with
+  Node.js. You can leave the boards unplugged.
+- **Build your first controller and bridge.** [Create the starter](#quick-start), then
+  [connect the boards and check the relay](./GETTING_STARTED.md#connect-one-controller-and-bridge).
+- **Connect an existing installation.**
+  [Run the coordinator in Node-RED or as a service](./GETTING_STARTED.md#choose-one-orchestration-runtime),
+  or
+  [show your Homie devices in Home Assistant](./DOCS.md#optional-external-homie-discovery).
 
 ## Try it without hardware
 
-Install a current Node.js LTS release with npm. Download and unpack the
+Install [Node.js LTS](https://nodejs.org/en/download) with npm. Download and unpack the
 [project ZIP](https://github.com/labodj/labo-smart-home/archive/refs/heads/main.zip) or
 use your existing checkout. Open a terminal in the folder containing `package.json` and
 run:
@@ -37,8 +41,8 @@ panel/light ON
 
 ## Quick Start
 
-You need Python 3.11 or newer. The generator has no runtime Python dependencies and does
-not require `uv`. Firmware compilation also needs
+You need [Python 3.11 or newer](https://www.python.org/downloads/). The generator has no
+runtime Python dependencies and does not require `uv`. Firmware compilation also needs
 [PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/).
 
 Download the latest single-file launcher using only Python, create an installation and
@@ -52,18 +56,20 @@ python lsh-stack.pyz status
 python lsh-stack.pyz setup
 ```
 
-On Windows, use `py` instead of `python` when that is the configured launcher. `setup`
-stops with a concrete error if PlatformIO is unavailable or any firmware fails to build;
-it does not need connected hardware. Git is not used by `lsh-stack` itself, but remains
-necessary for any PlatformIO dependency deliberately declared with a Git URL.
+Use `python3` on systems where Python 3 is installed under that name, or `py` on
+Windows. `setup` stops with a concrete error if PlatformIO is unavailable or any
+firmware fails to build; it does not need connected hardware. Git is not used by
+`lsh-stack` itself, but remains necessary for any PlatformIO dependency deliberately
+declared with a Git URL.
 
 On success the default starter produces `core/.pio/build/core_panel/firmware.hex` and
 `bridge/.pio/build/bridge_littlefs/firmware.bin`. Use the copy of the launcher in the
 installation directory for future commands. To configure a physical device, follow
 [Connect one controller and bridge](./GETTING_STARTED.md#connect-one-controller-and-bridge).
 
-The two files normally edited by an installation owner are `core/lsh_devices.toml` and
-`lsh_stack.toml`. Generated files stay under `generated/`.
+Edit `core/lsh_devices.toml` for pins, buttons and relays. Edit `lsh_stack.toml` for
+bridge profiles, MQTT settings and actions shared across devices. The launcher writes
+the deployment files under `generated/`.
 
 ## What LSH Is
 
@@ -73,9 +79,9 @@ accepts commands over MQTT/Homie. A coordinator adds behavior that needs system-
 context, while a shared protocol package keeps compact payloads aligned across the
 components.
 
-The public repositories are installable packages rather than only source snapshots: the
-controller and bridge libraries are available through PlatformIO, and the orchestration
-layer can be used either from Node-RED or as a standalone Node.js runtime.
+The launcher installs the controller and bridge libraries through PlatformIO. For
+automations across devices, choose Node-RED for visual flows or the standalone
+coordinator for a Node.js service.
 
 You can adopt the stack in two ways. The recommended first route is the stack
 configurator: edit one controller TOML file, edit one stack TOML file, then generate the
@@ -110,31 +116,9 @@ For details on power, UART, level shifting, and panel serviceability, read
 
 ## Public Repositories
 
-| Repository                                                                             | Role                                                          | Latest public release                                                                                                                                                                                                                                                                                                                         |
-| -------------------------------------------------------------------------------------- | ------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`lsh-core`](https://github.com/labodj/lsh-core)                                       | Arduino/Controllino runtime for wired controller-side logic   | [![GitHub Release](https://img.shields.io/github/v/release/labodj/lsh-core?display_name=tag&sort=semver)](https://github.com/labodj/lsh-core/releases/latest) [![PlatformIO Registry](https://badges.registry.platformio.org/packages/labodj/library/lsh-core.svg)](https://registry.platformio.org/libraries/labodj/lsh-core)                |
-| [`lsh-bridge`](https://github.com/labodj/lsh-bridge)                                   | ESP32 bridge for serial LSH protocol and MQTT/Homie exposure  | [![GitHub Release](https://img.shields.io/github/v/release/labodj/lsh-bridge?display_name=tag&sort=semver)](https://github.com/labodj/lsh-bridge/releases/latest) [![PlatformIO Registry](https://badges.registry.platformio.org/packages/labodj/library/lsh-bridge.svg)](https://registry.platformio.org/libraries/labodj/lsh-bridge)        |
-| [`labo-smart-home-coordinator`](https://github.com/labodj/labo-smart-home-coordinator) | Standalone orchestration runtime for CLI and Node.js services | [![GitHub Release](https://img.shields.io/github/v/release/labodj/labo-smart-home-coordinator?display_name=tag&sort=semver)](https://github.com/labodj/labo-smart-home-coordinator/releases/latest) [![npm](https://img.shields.io/npm/v/labo-smart-home-coordinator.svg)](https://www.npmjs.com/package/labo-smart-home-coordinator)         |
-| [`node-red-contrib-lsh-logic`](https://github.com/labodj/node-red-contrib-lsh-logic)   | Node-RED wrapper around the coordinator runtime               | [![GitHub Release](https://img.shields.io/github/v/release/labodj/node-red-contrib-lsh-logic?display_name=tag&sort=semver)](https://github.com/labodj/node-red-contrib-lsh-logic/releases/latest) [![Node-RED Library](https://img.shields.io/badge/Node--RED-Library-8f0000.svg)](https://flows.nodered.org/node/node-red-contrib-lsh-logic) |
-| [`lsh-protocol`](https://github.com/labodj/lsh-protocol)                               | Shared protocol spec, generators, and golden payloads         | [![GitHub Release](https://img.shields.io/github/v/release/labodj/lsh-protocol?display_name=tag&sort=semver)](https://github.com/labodj/lsh-protocol/releases/latest)                                                                                                                                                                         |
-
-Optional Home Assistant discovery is handled outside LSH by generic Homie discovery
-projects, not by the LSH coordinator:
-
-| Repository                                                                                                                     | Role                                         | Latest public release                                                                                                                                                                                                                                                                                                                                                                                        |
-| ------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [`homie-home-assistant-discovery`](https://github.com/labodj/homie-home-assistant-discovery)                                   | Standalone daemon or embeddable Node.js core | [![GitHub Release](https://img.shields.io/github/v/release/labodj/homie-home-assistant-discovery?display_name=tag&sort=semver)](https://github.com/labodj/homie-home-assistant-discovery/releases/latest) [![npm](https://img.shields.io/npm/v/homie-home-assistant-discovery.svg)](https://www.npmjs.com/package/homie-home-assistant-discovery)                                                            |
-| [`node-red-contrib-homie-home-assistant-discovery`](https://github.com/labodj/node-red-contrib-homie-home-assistant-discovery) | Node-RED wrapper for Homie discovery         | [![GitHub Release](https://img.shields.io/github/v/release/labodj/node-red-contrib-homie-home-assistant-discovery?display_name=tag&sort=semver)](https://github.com/labodj/node-red-contrib-homie-home-assistant-discovery/releases/latest) [![Node-RED Library](https://img.shields.io/badge/Node--RED-Library-8f0000.svg)](https://flows.nodered.org/node/node-red-contrib-homie-home-assistant-discovery) |
-
-Maintained infrastructure forks are available when needed, but they are supporting code
-rather than starting points. The
-[`homie-esp8266`](https://github.com/labodj/homie-esp8266) fork is published as
-[`labodj/homie-v5`](https://registry.platformio.org/libraries/labodj/homie-v5) for
-ESP8266/ESP32 Arduino projects that need Homie 3.0.1 compatibility plus opt-in Homie
-v4/v5 discovery modes. Current releases use the maintained
-[`bertmelis/espMqttClient`](https://github.com/bertmelis/espMqttClient) backend. The old
-[`async-mqtt-client`](https://github.com/labodj/async-mqtt-client) fork remains on
-GitHub only for compatibility with historical releases.
+The [documentation map](./DOCS.md#public-repositories) lists the controller, bridge,
+coordinator and optional integrations. For a first installation the launcher selects the
+firmware libraries for you.
 
 ## Runtime Shape
 
@@ -166,6 +150,8 @@ read [REFERENCE_STACK.md](./REFERENCE_STACK.md).
 
 ## Start Reading
 
+- To contribute to the launcher, follow
+  [Your first change](./GENERATOR_ARCHITECTURE.md#your-first-change).
 - Use [DOCS.md](./DOCS.md) as the public documentation map.
 - Follow [GETTING_STARTED.md](./GETTING_STARTED.md) for a first end-to-end lab setup.
 - Use [STACK_CONFIG.md](./STACK_CONFIG.md) when you want one TOML file to generate
