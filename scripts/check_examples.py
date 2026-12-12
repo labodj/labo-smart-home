@@ -1,6 +1,7 @@
 """Exercise the documented coordinator commands without connecting to a broker."""
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -10,13 +11,22 @@ from tempfile import TemporaryDirectory
 root = Path(__file__).resolve().parents[1]
 coordinator = root / "node_modules/.bin/labo-smart-home-coordinator"
 
+# Use the same Core revision as the example TOMLs, even if a stale
+# PlatformIO installation is present under the multi-device example.
+core_tool = root.parent / "lsh-core/tools/generate_lsh_static_config.py"
+
 # Preserve the examples' relative path to the sibling lsh-core checkout.
 with TemporaryDirectory(dir=root) as work:
     examples = Path(work)
     for name in ("minimal", "network-clicks", "complete"):
         source = root / "examples" / f"lsh_stack.{name}.toml"
         shutil.copy(source, examples)
-        subprocess.run(["lsh-stack", "generate", "--config", source.name], cwd=examples, check=True)
+        subprocess.run(
+            ["lsh-stack", "generate", "--config", source.name],
+            cwd=examples,
+            env={**os.environ, "LSH_CORE_TOOL": str(core_tool)},
+            check=True,
+        )
         generated = examples / "generated"
         guide = (generated / "README.generated.md").read_text(encoding="utf-8")
         (command,) = [
