@@ -7,29 +7,18 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import __version__, cli_runtime
-from .commands import stack_command
+from .commands import device_arguments, stack_command
 from .composer import compose_stack
 from .core_export import installed_lsh_core_tools, load_core_export
+from .deploy import stack_build_plan
 from .development import dependency_modes
 from .doctor import project_warnings
 from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import StackConfig
 from .paths import display_path
-from .render import generated_file_problems
+from .render import check_rendered_files, render_output_tree
 
-_EXPECTED_GENERATED_FILES = (
-    "lsh-stack-config.json",
-    "platformio-core.ini",
-    "platformio-bridge.ini",
-    "system-config.json",
-    "node-red-lsh-logic.json",
-    "node-red-setup.md",
-    "bridge-platformio-flags/bridge.txt",
-    "deploy-plan.json",
-    "README.generated.md",
-    "platformio-core-targets.py",
-)
 _MAX_MISSING_GENERATED_FILES_TO_LIST = 3
 
 
@@ -46,6 +35,7 @@ class StackStatus:
     core_tool_ready: bool
     generated_missing: tuple[Path, ...]
     warnings: tuple[str, ...]
+    first_device: str | None = None
     validation: str = "not verified (run setup)"
     generated_problems: tuple[str, ...] = ()
     local_dependencies: tuple[bool, bool] | None = None
@@ -57,16 +47,8 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
     core_project = config.platformio.core_project or config.core.devices.parent
     bridge_project = config.platformio.bridge_project or config.path.parent / "bridge"
     core_tool, core_tool_ready = _core_tool_status(config, core_project)
-    expected_generated_files = list(_EXPECTED_GENERATED_FILES)
-    if config.platformio.core_prefer_system_tools:
-        expected_generated_files.append("platformio-core-system-tools.py")
-    if config.deploy.bridge.ota is not None:
-        expected_generated_files.extend(
-            ("bridge-ota.py", "bridge-ota.json", "platformio-bridge-targets.py")
-        )
-    generated_missing = tuple(
-        output_dir / name for name in expected_generated_files if not (output_dir / name).exists()
-    )
+    generated_missing: tuple[Path, ...] = ()
+    first_device = None
     validation = "not verified (run setup)"
     problems: list[str] = []
     modes = None
@@ -78,8 +60,11 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
     if core_tool_ready:
         try:
             stack = compose_stack(config, load_core_export(config.core))
+            files = render_output_tree(output_dir, config, stack)
+            generated_missing = tuple(path for path in files if not path.is_file())
+            problems = check_rendered_files(files)
+            first_device = next(iter(stack_build_plan(config, stack).core_devices), None)
             validation = "valid"
-            problems = generated_file_problems(output_dir, config, stack)
         except StackConfigError as exc:
             validation = f"invalid: {exc}"
     return StackStatus(
@@ -91,6 +76,7 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
         core_tool=core_tool,
         core_tool_ready=core_tool_ready,
         generated_missing=generated_missing,
+        first_device=first_device,
         warnings=tuple(project_warnings(config, output_dir)),
         validation=validation,
         generated_problems=tuple(problems),
@@ -121,7 +107,12 @@ def render_stack_status(status: StackStatus) -> str:
         f"- PlatformIO CLI: {_platformio_status(status.platformio)}",
         f"- lsh-core generator: {status.core_tool}",
         f"- configuration: {status.validation}",
-        f"- generated files: {_generated_status(status.generated_missing)} (presence only)",
+        "- generated files: "
+        + (
+            _generated_status(status.generated_missing)
+            if status.validation == "valid"
+            else "not verified (run setup)"
+        ),
         "- generated content: "
         + (
             "outdated/incomplete"
@@ -213,8 +204,15 @@ def _next_action(status: StackStatus) -> str:
         )
     if status.generated_problems:
         return f"run {stack_command('generate', config)}"
-    return (
-        f"list bridge devices and profiles with {stack_command('bridge', config, 'list')}"
-        if config.deploy.bridge.ota is not None
-        else f"build firmware with {stack_command('core', config, 'build', '--all')}"
-    )
+    return _ready_action(status)
+
+
+def _ready_action(status: StackStatus) -> str:
+    config = status.config
+    if config.deploy.bridge.ota is not None:
+        return f"list bridge devices and profiles with {stack_command('bridge', config, 'list')}"
+    guide = display_path(status.output_dir / "README.generated.md")
+    if status.first_device:
+        explain = stack_command("explain", config, *device_arguments(status.first_device))
+        return f"run {explain} and follow {guide} for USB upload and first state verification"
+    return f"follow {guide} for USB upload and first state verification"

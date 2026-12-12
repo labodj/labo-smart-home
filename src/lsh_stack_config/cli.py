@@ -129,11 +129,25 @@ After the first USB bridge flash and Homie setup:
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     subparsers = parser.add_subparsers(dest="command", metavar="command")
 
+    _add_project_commands(subparsers, launcher)
+    _add_setup_commands(subparsers, launcher)
+    _add_ota_commands(subparsers, launcher)
+    _add_core_commands(subparsers, launcher)
+    _add_bridge_and_template_commands(subparsers)
+    _add_dev_commands(subparsers)
+    _add_inspection_commands(subparsers)
+    return parser
+
+
+def _add_project_commands(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+    launcher: str,
+) -> None:
     new = subparsers.add_parser(
         "new",
         help="create a starter installation project",
         description="Create a complete editable LSH stack project directory.",
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
 Example:
   {launcher} new my-home
@@ -151,7 +165,7 @@ Example:
         "new-core",
         help="create a standalone lsh-core PlatformIO project",
         description="Create only the controller PlatformIO project, without bridge or stack files.",
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
 Example:
   {launcher} new-core my-controller
@@ -171,13 +185,18 @@ Example:
         help="overwrite existing core starter files",
     )
 
+
+def _add_setup_commands(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+    launcher: str,
+) -> None:
     setup = subparsers.add_parser(
         "setup",
         help="bootstrap, generate, check and build an installation project",
         description=(
             "Create missing project shells, generate outputs and build the assigned firmware."
         ),
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
 Run from the stack project directory:
   {launcher} setup
@@ -188,11 +207,16 @@ each primary bridge profile assigned to those devices before reporting success.
     )
     _add_config_option(setup)
 
+
+def _add_ota_commands(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+    launcher: str,
+) -> None:
     ota = subparsers.add_parser(
         "ota",
         help="build and OTA-upload bridge firmware",
         description="Build a bridge firmware profile and OTA-upload it.",
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
 Examples:
   {launcher} ota --all --dry-run
@@ -233,11 +257,16 @@ Examples:
     ota.add_argument("--all", action="store_true", dest="all_devices", help="update all bridges")
     ota.add_argument("--debug", action="store_true", help="debug variant of the selected family")
 
+
+def _add_core_commands(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+    launcher: str,
+) -> None:
     core = subparsers.add_parser(
         "core",
         help="list, build, clean or USB-upload controllers",
         description="Use configured controller names and profiles, without remembering env names.",
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
 Examples:
   {launcher} core list
@@ -258,8 +287,10 @@ USB upload accepts exactly one device. Build and clean require DEVICE or --all.
     core.add_argument("--dry-run", action="store_true", help="print commands without changes")
     _add_config_option(core)
 
-    _add_bridge_and_template_commands(subparsers)
 
+def _add_dev_commands(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     dev = subparsers.add_parser(
         "dev",
         help="show or switch release/local dependencies, then regenerate and build",
@@ -278,18 +309,24 @@ USB upload accepts exactly one device. Build and clean require DEVICE or --all.
     )
     _add_config_option(dev)
 
+
+def _add_inspection_commands(
+    subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
+) -> None:
     command_help = {
         "generate": "generate stack artifacts",
         "check": "validate the stack configuration",
         "status": "show setup progress and the next action",
     }
     for command, help_text in command_help.items():
-        child = subparsers.add_parser(command, help=help_text, formatter_class=formatter)
+        child = subparsers.add_parser(
+            command, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
+        )
         _add_config_option(child)
     doctor = subparsers.add_parser(
         "doctor",
         help="diagnose stack configuration problems",
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     _add_config_option(doctor)
     doctor.add_argument(
@@ -300,11 +337,10 @@ USB upload accepts exactly one device. Build and clean require DEVICE or --all.
     explain = subparsers.add_parser(
         "explain",
         help="explain generated config for one device",
-        formatter_class=formatter,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     explain.add_argument("device", metavar="DEVICE", help="controller device name to explain")
     _add_config_option(explain)
-    return parser
 
 
 def _add_bridge_and_template_commands(
@@ -432,7 +468,8 @@ def _dev(args: argparse.Namespace) -> int:
         raise StackConfigError("remove [core].tool before using dev; tool selection is automatic.")
     switch_dependencies(config, root, local=args.mode == "local")
     if args.no_build:
-        sys.stdout.write("Dependencies changed; run setup to regenerate and verify firmware.\n")
+        setup = stack_command("setup", config)
+        sys.stdout.write(f"Dependencies changed. Run {setup} to regenerate and verify firmware.\n")
         return 0
     previous = os.environ.pop("LSH_CORE_TOOL", None)
     try:
@@ -686,7 +723,7 @@ def _doctor(args: argparse.Namespace) -> int:
         config, stack = _compose(config_path)
     except StackConfigError as exc:
         sys.stdout.write(f"problem: {exc}\n")
-        sys.stdout.write(f"fix: {doctor_fix(str(exc))}\n")
+        sys.stdout.write(f"fix: {doctor_fix(str(exc), config_path)}\n")
         return 1
 
     problems = generated_file_problems(_output_dir(config_path), config, stack)
@@ -849,15 +886,17 @@ def _build_stack_firmware(config: StackConfig, stack: JsonObject) -> int:
 
 def _print_setup_next_steps(config: StackConfig, stack: JsonObject, output_dir: Path) -> None:
     plan = stack_build_plan(config, stack)
-    first_device = plan.core_devices[0] if plan.core_devices else "device"
     sys.stdout.write("next steps (nothing has been flashed):\n")
-    explain = stack_command("explain", config, *device_arguments(first_device))
-    sys.stdout.write(f"- review one device: {explain}\n")
-    usb_args = device_arguments(first_device, "--port", "<PORT>")
-    sys.stdout.write(
-        f"- USB upload, after checking wiring/port: "
-        f"{stack_command('bridge', config, 'upload', *usb_args)}\n"
-    )
+    if plan.core_devices:
+        explain = stack_command("explain", config, *device_arguments(plan.core_devices[0]))
+        sys.stdout.write(f"- review one device: {explain}\n")
+    sys.stdout.write("Check wiring and replace PORT with the USB port for each board.\n")
+    for target, devices in (("core", plan.core_devices), ("bridge", plan.bridge_devices)):
+        if devices:
+            usb_args = device_arguments(devices[0], "--port", "PORT")
+            command = stack_command(target, config, "upload", *usb_args)
+            sys.stdout.write(f"- {target} USB upload: {command}\n")
+    sys.stdout.write("- verify the first device state using the detailed guide below.\n")
     sys.stdout.write(f"- Node-RED: import {display_path(output_dir / 'node-red-flow.json')}\n")
     if config.deploy.bridge.ota is not None:
         targets = [

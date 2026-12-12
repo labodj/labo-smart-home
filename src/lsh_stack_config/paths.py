@@ -12,15 +12,22 @@ def stack_config_path(explicit: Path | None) -> Path:
     """Prefer an explicit config; otherwise find the nearest installation root."""
     if explicit is not None:
         return absolute_path(explicit)
-    current = Path.cwd()
-    for directory in (current, *current.parents):
-        candidate = directory / "lsh_stack.toml"
-        if candidate.is_file():
-            return candidate
+    candidate = nearest_stack_config(Path.cwd())
+    if candidate is not None:
+        return candidate
     raise StackConfigError(
         "cannot find lsh_stack.toml here or in a parent directory; "
         "enter your stack directory or pass --config PATH. Start with new PROJECT_DIR."
     )
+
+
+def nearest_stack_config(current: Path) -> Path | None:
+    """Find the installation selected by a command run from this directory."""
+    for directory in (current, *current.parents):
+        candidate = directory / "lsh_stack.toml"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def absolute_path(path: Path) -> Path:

@@ -140,15 +140,20 @@ def render_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject)
 
 def generated_file_problems(output_dir: Path, config: StackConfig, stack: JsonObject) -> list[str]:
     """Check every expected output without writing files or displaying secrets."""
+    return check_rendered_files(render_output_tree(output_dir, config, stack))
+
+
+def check_rendered_files(files: dict[Path, str]) -> list[str]:
+    """Compare the planned text with disk, normalizing platform line endings."""
     problems = []
-    for path, expected in render_output_tree(output_dir, config, stack).items():
+    for path, expected in files.items():
         try:
             actual = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             problems.append(f"missing or unreadable {display_path(path)}; run generate.")
             continue
         # This guide embeds the invoking launcher's location; it is informational,
-        # not a build input. All machine-consumed files are compared byte for byte.
+        # so its presence is enough. Compare the other files as UTF-8 text.
         if path.name != "README.generated.md" and actual != expected:
             problems.append(f"outdated {display_path(path)}; run generate.")
     return problems

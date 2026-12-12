@@ -474,18 +474,23 @@ def _readme_platformio_ide_section(ctx: _GeneratedReadmeContext) -> list[str]:
 
 
 def _readme_runtime_section(ctx: _GeneratedReadmeContext) -> list[str]:
+    command = _coordinator_cli_command(
+        ctx.stack, path_from(ctx.stack_root, ctx.output_dir / "system-config.json")
+    )
     return [
         "",
         "## Coordinator CLI",
         "",
-        "Run the standalone coordinator with the generated system config and the same "
-        "runtime options used by Node-RED:",
+        "Validate offline before connecting to MQTT (install the coordinator first):",
         "",
         "```bash",
-        _coordinator_cli_command(
-            ctx.stack,
-            path_from(ctx.stack_root, ctx.output_dir / "system-config.json"),
-        ),
+        f"{command} --validate-config",
+        "```",
+        "",
+        "To start the standalone coordinator with the same runtime options as Node-RED:",
+        "",
+        "```bash",
+        command,
         "```",
         "",
         "## Node-RED",

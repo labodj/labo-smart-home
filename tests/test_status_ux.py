@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import shlex
 import subprocess
 import sys
 import zipapp
@@ -11,13 +13,14 @@ from pathlib import Path
 import pytest
 
 from lsh_stack_config import __version__, cli, cli_runtime, scaffold, status
+from lsh_stack_config.commands import stack_command
 from lsh_stack_config.composer import compose_stack
 from lsh_stack_config.core_export import load_core_export
 from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.models import JsonObject, StackConfig
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import write_output_tree
-from test_stack_config import _core_export
+from test_stack_config import _core_export, _starter_core_export
 
 
 @pytest.fixture
@@ -68,7 +71,7 @@ def test_status_identifies_generator_and_dependency_selection(
         assert " dev local" in next_action
         assert " dev release" in next_action
     else:
-        assert " core build --all" in next_action
+        assert " explain panel" in next_action
     assert before == {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
 
 
@@ -200,3 +203,162 @@ def test_zipapp_status_reports_archive_actually_running(tmp_path: Path) -> None:
     assert f"generator path: {launcher}/lsh_stack_config" in result.stdout
     assert str(launcher) in result.stdout.split("- launcher: ")[1].splitlines()[0]
     assert str(source) not in result.stdout
+
+
+def test_lsh_stack_status_guides_fresh_project_without_core_generator(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Status should work before lsh-core can be executed."""
+    project = tmp_path / "fresh-installation"
+    assert cli.main(["new", str(project)]) == 0
+    capsys.readouterr()
+
+    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: None)
+    monkeypatch.chdir(project)
+
+    assert cli.main(["status"]) == 0
+
+    output = capsys.readouterr().out
+    assert "LSH stack status" in output
+    assert "core config: core/lsh_devices.toml (present)" in output
+    assert "PlatformIO CLI: not available in this shell" in output
+    assert "lsh-core generator: not installed yet" in output
+    assert "generated files: not verified (run setup)" in output
+    assert "next action:" in output
+    assert " setup" in output
+    assert "LSH stack composer" not in output
+
+
+def test_lsh_stack_status_reports_ready_project_next_step(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Status should stay concise after generated files and the core tool exist."""
+    project = tmp_path / "ready-installation"
+    assert cli.main(["new", str(project)]) == 0
+    capsys.readouterr()
+
+    core_tool = project / "core" / ".pio" / "libdeps" / "core_panel" / "lsh-core" / "tools"
+    core_tool.mkdir(parents=True)
+    (core_tool / "generate_lsh_static_config.py").write_text("", encoding="utf-8")
+    config = load_stack_config(project / "lsh_stack.toml")
+    write_output_tree(project / "generated", config, compose_stack(config, _starter_core_export()))
+    monkeypatch.setattr(
+        "lsh_stack_config.status.load_core_export", lambda _core: _starter_core_export()
+    )
+
+    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["platformio"])
+    monkeypatch.chdir(project)
+
+    assert cli.main(["status"]) == 0
+
+    output = capsys.readouterr().out
+    assert "lsh-core generator: installed at core/.pio/libdeps" in output
+    assert "generated files: key files present" in output
+    assert "configuration: valid" in output
+    assert "generated content: current" in output
+    assert "firmware: not verified" in output
+    assert "OTA: not configured" in output
+    assert "next action:" in output
+    assert "explain panel" in output
+    assert "generated/README.generated.md" in output
+
+
+def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Even with a core tool available, missing generated files should point to setup."""
+    project = tmp_path / "half-ready-installation"
+    assert cli.main(["new", str(project)]) == 0
+    capsys.readouterr()
+
+    core_tool = project / "tools" / "generate_lsh_static_config.py"
+    core_tool.parent.mkdir()
+    core_tool.write_text("", encoding="utf-8")
+    config_path = project / "lsh_stack.toml"
+    config_path.write_text(
+        config_path.read_text(encoding="utf-8").replace(
+            "[core]",
+            f'[core]\ntool = "{core_tool}"',
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        "lsh_stack_config.status.load_core_export", lambda _core: _starter_core_export()
+    )
+
+    monkeypatch.chdir(project)
+
+    assert cli.main(["status"]) == 0
+
+    output = capsys.readouterr().out
+    assert "lsh-core generator: configured:" in output
+    assert "generated files: incomplete" in output
+    assert "next action:" in output
+    next_action = output.split("next action:\n", maxsplit=1)[1]
+    assert " setup" in next_action
+    assert " generate" not in next_action
+
+
+def test_commands_keep_the_selected_installation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An explicit config survives a copy/paste from outside the installation."""
+    a, b = tmp_path / "home A", tmp_path / "home B"
+    for project in (a, b):
+        scaffold.write_starter(project, force=False)
+    config = load_stack_config(b / "lsh_stack.toml")
+    for cwd in (tmp_path, a, a / "core", b / "core"):
+        monkeypatch.chdir(cwd)
+        command = stack_command("core", config, "build", "--all")
+        assert ("--config" in command) == (cwd != b / "core")
+        assert "--config" not in stack_command("setup", config, config_base_dir=b)
+        if cwd == a:
+            # Exercise the actual launcher with an isolated, deterministic export.
+            tool = b / "generator.py"
+            tool.write_text(
+                "print(" + repr(json.dumps(_starter_core_export())) + ")", encoding="utf-8"
+            )
+            monkeypatch.setenv("LSH_CORE_TOOL", str(tool))
+            result = subprocess.run(  # noqa: S603 - command from our synthetic stack.
+                [*shlex.split(command), "--dry-run"], capture_output=True, text=True, check=True
+            )
+            assert str(b / "core") in result.stdout
+            assert "core_panel" in result.stdout
+
+            subprocess.run(  # noqa: S603 - build the test installation only.
+                [*shlex.split(stack_command("generate", config))], check=True
+            )
+            assert cli.main(["status", "--config", "../home B/lsh_stack.toml"]) == 0
+            report = capsys.readouterr().out
+            hint = report.split("next action:\n- run ")[1].split(" and follow")[0]
+            assert "--config" in hint
+            assert shlex.split(hint)[-1] == "panel"
+            result = subprocess.run(  # noqa: S603 - generated explain hint.
+                shlex.split(hint), capture_output=True, text=True, check=True
+            )
+            assert "panel" in result.stdout
+
+
+def test_status_checks_ota_verifier_from_render_plan(
+    configured_stack: tuple[StackConfig, JsonObject],
+) -> None:
+    """Optional files must not be reported present when the verifier is missing."""
+    original, stack = configured_stack
+    path = original.path
+    with path.open("a", encoding="utf-8") as file:
+        file.write('\n[deploy.bridge.ota]\nbroker_host = "example.invalid"\n')
+    config = replace(load_stack_config(path), core=original.core)
+    generated = path.parent / "generated"
+    write_output_tree(generated, config, stack)
+    verifier = generated / "bridge-verify.py"
+    verifier.unlink()
+    report = status.inspect_stack_status(config, generated)
+    assert report.generated_missing == (verifier,)
+    assert "key files present" not in status.render_stack_status(report)

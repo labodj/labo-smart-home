@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from .launcher import lsh_stack_command
+from .commands import stack_command
 from .models import StackConfig
 from .paths import display_path
 from .platformio_utils import (
@@ -17,10 +17,10 @@ from .platformio_utils import (
 from .scaffold_templates import TEMPLATE_VERSION
 
 
-def doctor_fix(message: str) -> str:
+def doctor_fix(message: str, config_path: Path) -> str:
     """Return a short remediation hint for a known validation error."""
     if "cannot find lsh-core generator" in message:
-        return f"run `{lsh_stack_command()} setup` to install the generator and build your devices."
+        return f"run `{stack_command('setup', config_path)}` to install the generator and build."
     if "not declared as network=true" in message:
         return "edit lsh_devices.toml and mark that long or super-long click as network=true."
     if "unknown actuator" in message or "unknown LSH actor device" in message:
