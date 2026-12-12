@@ -3,6 +3,6 @@
 from .composer import compose_stack
 from .parser import load_stack_config
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 __all__ = ["__version__", "compose_stack", "load_stack_config"]
