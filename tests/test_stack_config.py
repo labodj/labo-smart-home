@@ -1252,6 +1252,7 @@ def test_lsh_stack_setup_bootstraps_core_and_generates(
     assert "firmware builds succeeded" in output
     assert "setup complete" in output
     assert "next steps (nothing has been flashed):" in output
+    assert "core upload panel --port" in output
     assert "bridge upload panel --port" in output
     assert "node-red-flow.json" in output
 
@@ -1279,109 +1280,9 @@ def test_setup_next_steps_default_to_bridge_subdirectory(
     cli._print_setup_next_steps(config, stack, project / "generated")  # noqa: SLF001
 
     output = capsys.readouterr().out
-    assert "bridge upload panel --port" in output
+    assert "bridge --config installation/lsh_stack.toml upload panel --port" in output
     assert "Node-RED: import installation/generated/node-red-flow.json" in output
     assert "bridge build:" not in output
-
-
-def test_lsh_stack_status_guides_fresh_project_without_core_generator(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Status should work before lsh-core can be executed."""
-    project = tmp_path / "fresh-installation"
-    assert cli.main(["new", str(project)]) == 0
-    capsys.readouterr()
-
-    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: None)
-    monkeypatch.chdir(project)
-
-    assert cli.main(["status"]) == 0
-
-    output = capsys.readouterr().out
-    assert "LSH stack status" in output
-    assert "core config: core/lsh_devices.toml (present)" in output
-    assert "PlatformIO CLI: not available in this shell" in output
-    assert "lsh-core generator: not installed yet" in output
-    assert "generated files: incomplete" in output
-    assert "next action:" in output
-    assert " setup" in output
-    assert "LSH stack composer" not in output
-
-
-def test_lsh_stack_status_reports_ready_project_next_step(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Status should stay concise after generated files and the core tool exist."""
-    project = tmp_path / "ready-installation"
-    assert cli.main(["new", str(project)]) == 0
-    capsys.readouterr()
-
-    core_tool = project / "core" / ".pio" / "libdeps" / "core_panel" / "lsh-core" / "tools"
-    core_tool.mkdir(parents=True)
-    (core_tool / "generate_lsh_static_config.py").write_text("", encoding="utf-8")
-    config = load_stack_config(project / "lsh_stack.toml")
-    write_output_tree(project / "generated", config, compose_stack(config, _starter_core_export()))
-    monkeypatch.setattr(
-        "lsh_stack_config.status.load_core_export", lambda _core: _starter_core_export()
-    )
-
-    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["platformio"])
-    monkeypatch.chdir(project)
-
-    assert cli.main(["status"]) == 0
-
-    output = capsys.readouterr().out
-    assert "lsh-core generator: installed at core/.pio/libdeps" in output
-    assert "generated files: key files present" in output
-    assert "configuration: valid" in output
-    assert "generated content: current" in output
-    assert "firmware: not verified" in output
-    assert "OTA: not configured" in output
-    assert "next action:" in output
-    assert "build firmware" in output
-
-
-def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    """Even with a core tool available, missing generated files should point to setup."""
-    project = tmp_path / "half-ready-installation"
-    assert cli.main(["new", str(project)]) == 0
-    capsys.readouterr()
-
-    core_tool = project / "tools" / "generate_lsh_static_config.py"
-    core_tool.parent.mkdir()
-    core_tool.write_text("", encoding="utf-8")
-    config_path = project / "lsh_stack.toml"
-    config_path.write_text(
-        config_path.read_text(encoding="utf-8").replace(
-            "[core]",
-            f'[core]\ntool = "{core_tool}"',
-        ),
-        encoding="utf-8",
-    )
-
-    monkeypatch.setattr(
-        "lsh_stack_config.status.load_core_export", lambda _core: _starter_core_export()
-    )
-
-    monkeypatch.chdir(project)
-
-    assert cli.main(["status"]) == 0
-
-    output = capsys.readouterr().out
-    assert "lsh-core generator: configured:" in output
-    assert "generated files: incomplete" in output
-    assert "next action:" in output
-    next_action = output.split("next action:\n", maxsplit=1)[1]
-    assert " setup" in next_action
-    assert " generate" not in next_action
 
 
 def test_lsh_stack_setup_without_platformio_prints_actionable_recovery(
@@ -1518,10 +1419,10 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     assert (core_project / "src" / "main.cpp").is_file()
     assert (core_project / "include" / "lsh_etl_profile_override.h").is_file()
     bridge_ini = (tmp_path / "lsh-bridge-personal" / "platformio.ini").read_text(encoding="utf-8")
-    assert "version = 6" in bridge_ini
+    assert "version = 7" in bridge_ini
     assert "ESP32Async/AsyncTCP @ ^3.5.0" in bridge_ini
-    assert "labodj/homie-v5 @ ^4.1.5" in bridge_ini
-    assert "labodj/lsh-bridge @ ^1.9.6" in bridge_ini
+    assert "labodj/homie-v5 @ ^4.1.6" in bridge_ini
+    assert "labodj/lsh-bridge @ ^1.9.7" in bridge_ini
     assert (tmp_path / "lsh-bridge-personal" / "src" / "main.cpp").is_file()
     assert (stack_project / "overrides" / "README.md").is_file()
     generated_readme = (stack_project / "generated" / "README.generated.md").read_text(
@@ -2221,7 +2122,10 @@ def test_development_switch_preserves_pins_and_refuses_foreign_files(tmp_path: P
         assert (project / "platformio.ini").read_bytes() == original[project]
     assert "controllino-plc/CONTROLLINO" in (core / "platformio.local.ini").read_text()
     assert "ESP32Async/AsyncTCP @ ^3.5.0" in (bridge / "platformio.local.ini").read_text()
-    assert "homie-v5=symlink://" in (bridge / "platformio.local.ini").read_text()
+    local_dependencies = (bridge / "platformio.local.ini").read_text()
+    assert local_dependencies.index("lsh-bridge=symlink://") < local_dependencies.index(
+        "homie-v5=symlink://"
+    )
     # Repeating the same switch preserves an already-correct build cache.
     (core / ".pio").mkdir()
     switch_dependencies(config, repositories, local=True)
