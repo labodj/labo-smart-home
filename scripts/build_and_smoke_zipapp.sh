@@ -32,9 +32,34 @@ cp "$archive" "$tmpdir/lsh-stack.pyz"
   cd my-lsh-installation
   mv ../lsh-stack.pyz ../download-moved.pyz
   python lsh-stack.pyz status
-  python lsh-stack.pyz setup
-  test -s core/.pio/build/core_panel/firmware.hex
-  test -s bridge/.pio/build/bridge_littlefs/firmware.bin
+  if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
+    export LSH_CORE_TOOL="$repo_root/../lsh-core/tools/generate_lsh_static_config.py"
+    python lsh-stack.pyz generate
+  else
+    python lsh-stack.pyz setup
+    test -s core/.pio/build/core_panel/firmware.hex
+    test -s bridge/.pio/build/bridge_littlefs/firmware.bin
+    python - <<'PYMETA'
+import json
+import os
+from pathlib import Path
+
+# Report the archives actually selected by PlatformIO. A library version alone
+# cannot distinguish different revisions of the same upstream client.
+lines = []
+for env in ("core/.pio/libdeps/core_panel", "bridge/.pio/libdeps/bridge_littlefs"):
+    for path in sorted(Path(env).glob("*/.piopm")):
+        pkg = json.loads(path.read_text(encoding="utf-8"))
+        if pkg["name"] in {"lsh-core", "lsh-bridge", "homie-v5", "espMqttClient"}:
+            url = pkg["spec"].get("uri") or ""
+            lines.append(f"- {pkg['name']} {pkg['version']} {url}".rstrip())
+report = "\n".join(lines)
+print(report)
+if os.environ.get("GITHUB_STEP_SUMMARY"):
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
+        print(report, file=summary)
+PYMETA
+  fi
   python lsh-stack.pyz explain panel
   python - <<'PY'
 import json
@@ -65,17 +90,24 @@ if python "$archive" new "$tmpdir/legacy.toml"; then
 fi
 # Use the copied launcher: moving/deleting the downloaded archive must not break setup.
 launcher="$tmpdir/installation/lsh-stack.pyz"
-python "$launcher" setup --config "$tmpdir/installation/lsh_stack.toml"
-test -s "$tmpdir/installation/core/.pio/build/core_salotto/firmware.hex"
-test -s "$tmpdir/installation/core/.pio/build/core_cucina/firmware.hex"
-test -s "$tmpdir/installation/bridge/.pio/build/bridge_littlefs/firmware.bin"
+if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
+  export LSH_CORE_TOOL="$repo_root/../lsh-core/tools/generate_lsh_static_config.py"
+  python "$launcher" generate --config "$tmpdir/installation/lsh_stack.toml"
+else
+  python "$launcher" setup --config "$tmpdir/installation/lsh_stack.toml"
+  test -s "$tmpdir/installation/core/.pio/build/core_salotto/firmware.hex"
+  test -s "$tmpdir/installation/core/.pio/build/core_cucina/firmware.hex"
+  test -s "$tmpdir/installation/bridge/.pio/build/bridge_littlefs/firmware.bin"
+fi
 test -s "$tmpdir/installation/generated/node-red-flow.json"
 python "$launcher" check --config "$tmpdir/installation/lsh_stack.toml"
 python "$launcher" doctor --strict --config "$tmpdir/installation/lsh_stack.toml"
-# The IDE/default CLI build must follow renamed devices too, not the bootstrap panel.
-# PlatformIO may clean other build artifacts after the first generated headers appear.
-platformio run -d "$tmpdir/installation/core"
-test -s "$tmpdir/installation/core/.pio/build/core_salotto/firmware.hex"
+if [[ "${LSH_DOCS_ONLY:-false}" != true ]]; then
+  # The IDE/default CLI build must follow renamed devices too, not the bootstrap panel.
+  # PlatformIO may clean other build artifacts after the first generated headers appear.
+  platformio run -d "$tmpdir/installation/core"
+  test -s "$tmpdir/installation/core/.pio/build/core_salotto/firmware.hex"
+fi
 (
   cd "$tmpdir/installation/core"
   python ../lsh-stack.pyz status

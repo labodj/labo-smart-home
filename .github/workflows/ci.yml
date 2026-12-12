@@ -26,12 +26,36 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: labo-smart-home
+          fetch-depth: 0
+
+      - name: Identify documentation changes
+        id: changes
+        working-directory: labo-smart-home
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        shell: bash
+        run: |
+          # A new branch, a missing object or a failed diff must keep full coverage.
+          docs=false
+          range=
+          if [[ $GITHUB_EVENT_NAME == pull_request && -n "$PR_HEAD" ]]; then
+            range="$BASE...$PR_HEAD"
+          elif [[ $GITHUB_EVENT_NAME == push && $GITHUB_REF == refs/heads/* ]]; then
+            range="$BASE..$GITHUB_SHA"
+          fi
+          if [[ -n "$BASE" && -n "$range" ]] &&
+             git diff --no-renames --quiet "$range" -- . ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md' &&
+             changed=$(git diff --no-renames --name-only "$range" -- .) && [[ -n "$changed" ]]; then
+            docs=true
+          fi
+          echo "docs-only=$docs" >> "$GITHUB_OUTPUT"
 
       - name: Checkout lsh-core contract provider
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: labodj/lsh-core
-          ref: c3bab139fb2fc204b832d8a4f7c5b61e590824e1 # lsh-core v4.0.4
+          ref: aca1cc0395bb259c8049b68f10c798e068a4406a # lsh-core v4.0.5
           path: lsh-core
 
       - name: Set up Node.js
@@ -47,7 +71,7 @@ jobs:
           python-version: "3.12"
 
       - name: Install uv
-        run: python3 -m pip install uv==0.13.13
+        run: python3 -m pip install uv==0.13.15
 
       - name: Install PlatformIO Core
         run: python3 -m pip install "platformio==6.2.0"
@@ -77,26 +101,37 @@ jobs:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/launcher-py311
         run: uv run --locked --python 3.11 pytest
 
-      - name: Validate public stack examples
+      - name: Validate example flows and offline coordinator commands
         working-directory: labo-smart-home
-        run: |
-          uv run lsh-stack check --config examples/lsh_stack.minimal.toml
-          uv run lsh-stack check --config examples/lsh_stack.network-clicks.toml
-          uv run lsh-stack check --config examples/lsh_stack.complete.toml
+        run: uv run python scripts/check_examples.py
 
-      - name: Smoke-test artifact generation
-        working-directory: labo-smart-home
+      - name: Identify the stable firmware platform
+        if: steps.changes.outputs.docs-only != 'true'
+        id: platform
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          rm -rf examples/generated
-          uv run lsh-stack generate --config examples/lsh_stack.complete.toml
-          test -s examples/generated/lsh-stack-config.json
-          test -s examples/generated/system-config.json
-          test -s examples/generated/node-red-lsh-logic.json
-          test -s examples/generated/bridge-platformio-flags/bridge.txt
-          rm -rf examples/generated
+          digest=$(gh api repos/pioarduino/platform-espressif32/releases/tags/stable --jq '.assets[] | select(.name == "platform-espressif32.zip") | .digest')
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+          echo "pioarduino stable: $digest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Cache firmware toolchains
+        if: steps.changes.outputs.docs-only != 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key:
+            ${{ runner.os }}-${{ runner.arch }}-pio6.2.0-${{
+            steps.platform.outputs.digest }}-${{
+            hashFiles('labo-smart-home/src/lsh_stack_config/scaffold_templates.py') }}
 
       - name: Build and smoke-test release zipapp
         working-directory: labo-smart-home
+        env:
+          LSH_DOCS_ONLY: ${{ steps.changes.outputs.docs-only }}
         run: npm run smoke:firmware
 
       - name: Save tested release launcher
