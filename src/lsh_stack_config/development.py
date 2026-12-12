@@ -127,6 +127,38 @@ def _check_managed(path: Path) -> None:
             raise StackConfigError(f"custom override left untouched: {path}; move it aside first.")
 
 
+def _replace_local_dependencies(
+    dependencies: list[str], project: Path, repositories: Path
+) -> set[str]:
+    """Resolve local entries in place, keeping all other pins in their original slots."""
+    local_indices: dict[str, int] = {}
+    for index, dependency in enumerate(dependencies):
+        match = re.fullmatch(
+            r"(?:labodj/)?(lsh-core|lsh-bridge|homie-v5)(?:\s*@\s*.+)?", dependency
+        )
+        if match is None:
+            continue
+        name = match[1]
+        repository = repositories / _LIBRARIES[name]
+        try:
+            relative = Path(os.path.relpath(repository, project)).as_posix()
+        except ValueError:
+            relative = repository.as_posix()
+        dependencies[index] = f"{name}=symlink://{relative}"
+        local_indices[name] = index
+    # PlatformIO also resolves the registry Homie dependency of the bridge.
+    # Let the local Homie checkout resolve last so the older transitive
+    # espMqttClient archive cannot replace its pin at the same version.
+    if "homie-v5" in local_indices and "lsh-bridge" in local_indices:
+        homie, bridge = local_indices["homie-v5"], local_indices["lsh-bridge"]
+        if homie < bridge:
+            dependencies[homie], dependencies[bridge] = (
+                dependencies[bridge],
+                dependencies[homie],
+            )
+    return set(local_indices)
+
+
 def _local_override(project: Path, repositories: Path, required: set[str]) -> str:
     try:
         parser = load_platformio_config(project / "platformio.ini")
@@ -142,25 +174,11 @@ def _local_override(project: Path, repositories: Path, required: set[str]) -> st
     # Keep all non-local dependencies verbatim, including project-specific pins.
     for section in list(parser.sections()):
         dependencies = option_values(parser.get(section, "lib_deps", fallback=""))
-        changed = False
-        for index, dependency in enumerate(dependencies):
-            match = re.fullmatch(
-                r"(?:labodj/)?(lsh-core|lsh-bridge|homie-v5)(?:\s*@\s*.+)?", dependency
-            )
-            if match is None:
-                continue
-            name = match[1]
-            repository = repositories / _LIBRARIES[name]
-            try:
-                relative = Path(os.path.relpath(repository, project)).as_posix()
-            except ValueError:
-                relative = repository.as_posix()
-            dependencies[index] = f"{name}=symlink://{relative}"
-            replaced.add(name)
-            changed = True
-        if not changed:
+        local = _replace_local_dependencies(dependencies, project, repositories)
+        if not local:
             parser.remove_section(section)
             continue
+        replaced.update(local)
         for option in list(parser[section]):
             parser.remove_option(section, option)
         parser.set(section, "lib_deps", "\n" + "\n".join(dependencies))

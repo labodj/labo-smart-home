@@ -724,6 +724,22 @@ Both commands discard `.pio` when the mode changes, regenerate the stack and bui
 default firmware; neither uploads anything. `--no-build` only switches dependencies: run
 `setup` afterwards before building from the IDE.
 
+Run `dev local` again after changing library pins. In the generated override the bridge
+comes before the local Homie checkout so PlatformIO resolves the local MQTT client pin
+last. Two archives can report the same version. Check the URL in
+`bridge/.pio/libdeps/<environment>/espMqttClient/.piopm` when comparing builds.
+
+If a PioArduino build fails at `Path(FRAMEWORK_DIR)` after building another ESP32
+project with the official PlatformIO platform, the two packages may share a cache. With
+PlatformIO on your PATH, try a separate directory for the LSH toolchain in a POSIX
+shell. The first run downloads the packages again. Keep the same setting for later
+builds in this shell.
+
+```bash
+export PLATFORMIO_CORE_DIR="$HOME/.platformio-lsh"
+python lsh-stack.pyz setup
+```
+
 Existing installations must include `platformio.local*.ini` in each project's
 `[platformio].extra_configs`; new starters already do. Ignore those overrides in Git.
 Custom override files are never overwritten or deleted. Remove an explicit `[core].tool`
