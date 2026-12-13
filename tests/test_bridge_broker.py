@@ -18,17 +18,21 @@ from lsh_stack_config import ota_verify
 
 
 @pytest.fixture(scope="module")
-def local_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
+def local_port() -> Iterator[int]:
     """Start an isolated listener without using an installed broker configuration."""
     binary = shutil.which("mosquitto")
     if not binary:
         pytest.skip("Install mosquitto to run the isolated broker test")
+    # Mosquitto 2 binds -p to loopback without reading a config under pytest's temp dir.
+    help_text = subprocess.run(  # noqa: S603
+        [binary, "-h"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
+    ).stdout
+    if b"mosquitto version 2." not in help_text:
+        pytest.skip("The loopback-only broker test requires Mosquitto 2.x")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
-    config = tmp_path_factory.mktemp("broker") / "test.conf"
-    config.write_text(f"listener {port} 127.0.0.1\nallow_anonymous true\n")
-    with subprocess.Popen([binary, "-c", str(config)]) as broker:  # noqa: S603 - fixed loopback test config
+    with subprocess.Popen([binary, "-p", str(port)]) as broker:  # noqa: S603
         try:
             for _ in range(100):
                 if broker.poll() is not None:
