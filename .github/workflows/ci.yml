@@ -153,33 +153,25 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: write
+      actions: read
 
     steps:
       - name: Checkout labo-smart-home
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           path: labo-smart-home
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
-      - name: Verify package version matches tag
+      - name: Verify the tag and the successful main build
         working-directory: labo-smart-home
-        run: |
-          TAG_VERSION=${GITHUB_REF#refs/tags/v}
-          PACKAGE_VERSION=$(python3 - <<'PY'
-          import tomllib
-          from pathlib import Path
-
-          print(tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])
-          PY
-          )
-          if [ "$PACKAGE_VERSION" != "$TAG_VERSION" ]; then
-            echo "Error: pyproject.toml version ($PACKAGE_VERSION) does not match tag version ($TAG_VERSION)"
-            exit 1
-          fi
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/check_release.sh
 
       - name: Download tested launcher
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8

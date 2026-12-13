@@ -75,3 +75,23 @@ by a generator. The exclusion should be explicit in the repository, not hidden i
 `npm run check` should be boring. If a maintainer runs it locally and it passes, the
 normal CI quality job should not discover a different class of style, lint or type
 failure later.
+
+## Build a launcher from source
+
+Use [the released launcher](./README.md#quick-start) for a new installation. If an older
+download lacks `--guided`, replace it or build from a checkout containing `src/`. Run
+these commands at the repository root.
+
+```bash
+python -m zipapp src -m lsh_stack_config.cli:entrypoint -o lsh-stack.pyz
+python lsh-stack.pyz new --help
+```
+
+## Release preflight
+
+Push the version commit to `main` and wait for its CI run. In a clean checkout run
+`bash scripts/check_release.sh` and create the new tag at the printed commit only after
+the check passes. Never move an existing tag. The tag job repeats the check and
+publishes the tested zipapp. Review the resolved firmware dependencies in the job
+summary. The multi-controller build also covers a bridge with no actuators or buttons,
+so keep both starter builds in ordinary CI.
