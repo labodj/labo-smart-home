@@ -31,7 +31,7 @@ from .models import JsonObject, StackConfig
 from .operations import bridge_operation
 from .parser import load_stack_config
 from .paths import DEFAULT_OUTPUT_DIR, absolute_path, display_path, stack_config_path
-from .render import generated_file_problems, render_report, stack_json, write_output_tree
+from .render import render_report, stack_json, write_output_tree
 from .render_common import (
     bridge_build_env,
     bridge_devices,
@@ -42,7 +42,7 @@ from .render_common import (
     mqtt_device_name,
 )
 from .scaffold import ensure_project_scaffolds, write_core_starter, write_starter
-from .status import inspect_stack_status, render_stack_status
+from .status import firmware_outputs, inspect_stack_status, next_action, render_stack_status
 from .template_updates import update_templates
 from .wizard import build_now
 
@@ -338,6 +338,10 @@ def _add_inspection_commands(
             command, help=help_text, formatter_class=argparse.RawDescriptionHelpFormatter
         )
         _add_config_option(child)
+        if command == "status":
+            child.add_argument(
+                "--verbose", "-v", action="store_true", help="show paths and diagnostic details"
+            )
     doctor = subparsers.add_parser(
         "doctor",
         help="diagnose stack configuration problems",
@@ -667,7 +671,7 @@ def _status(args: argparse.Namespace) -> int:
     config_path = absolute_path(args.config)
     config = load_stack_config(config_path)
     status = inspect_stack_status(config, _output_dir(config_path))
-    sys.stdout.write(render_stack_status(status))
+    sys.stdout.write(render_stack_status(status, verbose=args.verbose))
     return 0
 
 
@@ -681,15 +685,16 @@ def _doctor(args: argparse.Namespace) -> int:
         sys.stdout.write(f"fix: {doctor_fix(str(exc), config_path)}\n")
         return 1
 
-    problems = generated_file_problems(_output_dir(config_path), config, stack)
+    state = inspect_stack_status(config, _output_dir(config_path), stack=stack)
+    if state.validation.startswith("invalid"):
+        sys.stdout.write(f"problem: {state.validation}\n")
+        return 1
+    problems = state.generated_problems
     if problems:
         sys.stdout.write("generated files need attention:\n" + "\n".join(problems) + "\n")
-        sys.stdout.write(
-            f"fix: run `{stack_command('generate', config)}`, "
-            f"then `{stack_command('doctor', config)}`.\n"
-        )
+        sys.stdout.write(f"fix: {next_action(state)}, then `{stack_command('doctor', config)}`.\n")
         return 1
-    warnings = project_warnings(config, _output_dir(config_path))
+    warnings = state.warnings
     if warnings:
         sys.stdout.write("warnings:\n")
         for warning in warnings:
@@ -834,24 +839,11 @@ def _build_stack_firmware(config: StackConfig, stack: JsonObject) -> int:
 def _print_setup_next_steps(config: StackConfig, stack: JsonObject, output_dir: Path) -> None:
     plan = stack_build_plan(config, stack)
     sys.stdout.write("Built locally. Nothing has been flashed.\n")
-    base = config.platformio.core_project or config.core.devices.parent
-    for device in plan.core_devices:
-        env = core_build_env(config, device, plan.default_core_profile)
-        sys.stdout.write(
-            f"- {device}: {display_path(base / '.pio/build' / env / 'firmware.hex')}\n"
-        )
-    bridge_dir = config.platformio.bridge_project or config.path.parent / "bridge"
-    for env in dict.fromkeys(
-        bridge_build_env(config, bridge_profiles_for_device(config, k)[0])
-        for k in plan.bridge_devices
-    ):
-        sys.stdout.write(
-            f"- Bridge: {display_path(bridge_dir / '.pio/build' / env / 'firmware.bin')}\n"
-        )
-    sys.stdout.write(
-        f"Next: check wiring and first boot in {display_path(output_dir / 'README.generated.md')}\n"
-    )
+    for label, path in firmware_outputs(config, plan).items():
+        sys.stdout.write(f"- {label}: {display_path(path)}\n")
     sys.stdout.write(f"Command reference: {stack_command('commands', config)}\n")
+    state = inspect_stack_status(config, output_dir, stack=stack)
+    sys.stdout.write(f"Next: {next_action(state)}\n")
 
 
 def _bridge_entry(stack: JsonObject, device: str) -> tuple[str | None, JsonObject | None]:

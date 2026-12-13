@@ -194,7 +194,7 @@ def test_zipapp_status_reports_archive_actually_running(tmp_path: Path) -> None:
     )
     launcher = project / archive.name
     result = subprocess.run(  # noqa: S603 - isolated generated launcher, read-only status
-        [sys.executable, str(launcher), "status"],
+        [sys.executable, str(launcher), "status", "--verbose"],
         cwd=project / "core",
         check=True,
         capture_output=True,
@@ -219,7 +219,7 @@ def test_lsh_stack_status_guides_fresh_project_without_core_generator(
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: None)
     monkeypatch.chdir(project)
 
-    assert cli.main(["status"]) == 0
+    assert cli.main(["status", "--verbose"]) == 0
 
     output = capsys.readouterr().out
     assert "LSH stack status" in output
@@ -256,6 +256,15 @@ def test_lsh_stack_status_reports_ready_project_next_step(
 
     assert cli.main(["status"]) == 0
 
+    output = capsys.readouterr().out
+    assert "generator path:" not in output
+    assert "firmware files: 0/2 present" in output
+    binary = project / "core/.pio/build/core_panel/firmware.hex"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    assert cli.main(["status"]) == 0
+    assert "firmware files: 1/2 present" in capsys.readouterr().out
+    assert cli.main(["status", "--verbose"]) == 0
     output = capsys.readouterr().out
     assert "lsh-core generator: installed at core/.pio/libdeps" in output
     assert "generated files: key files present" in output
@@ -299,7 +308,7 @@ def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
     assert cli.main(["status"]) == 0
 
     output = capsys.readouterr().out
-    assert "lsh-core generator: configured:" in output
+    assert "generator path:" not in output
     assert "generated files: incomplete" in output
     assert "next action:" in output
     next_action = output.split("next action:\n", maxsplit=1)[1]

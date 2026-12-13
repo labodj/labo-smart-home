@@ -23,6 +23,10 @@ a command is missing, [check the launcher version](./README.md#quick-start).
 | List bridges and profiles | `python lsh-stack.pyz bridge list`   |
 | Inspect one device        | `python lsh-stack.pyz explain panel` |
 
+Use `python lsh-stack.pyz status --verbose` for generator paths, dependency diagnostics
+and individual firmware locations. File counts only show what is present. Run `setup` to
+rebuild after changing the configuration.
+
 ## Generate and compile
 
 | Task                                     | Command                                   |
