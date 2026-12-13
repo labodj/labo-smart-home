@@ -14,6 +14,7 @@ import pytest
 
 from lsh_stack_config import (
     __version__,
+    bridge_commands,
     cli,
     cli_runtime,
     operations,
@@ -74,9 +75,31 @@ def test_ota_requires_valid_explicit_targets(
 ) -> None:
     """Invalid selections must fail before building or contacting a device."""
     monkeypatch.setattr(
-        cli, "run_or_print", lambda *_a, **_kw: pytest.fail("must not build/upload")
+        bridge_commands, "run_or_print", lambda *_a, **_kw: pytest.fail("must not build/upload")
     )
     assert cli.main(["ota", *arguments]) == 2
+
+
+def test_bridge_probe_summary(
+    installation: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A failed probe must not hide the next bridge's result."""
+    config, stack = installation
+    write_output_tree(config.path.parent / "generated", config, stack)
+    run = Mock(side_effect=[1, 0])
+    monkeypatch.setattr(bridge_commands, "run_or_print", run)
+    monkeypatch.setattr(bridge_commands.shutil, "which", lambda _: "uv")
+    assert cli.main(["bridge", "verify", "--all"]) == 1
+    output = capsys.readouterr().out
+    assert "[1/2] panel" in output
+    assert "[2/2] lights" in output
+    assert "1 of 2 bridges require attention: panel" in output
+    assert [call.args[0][-2:] for call in run.call_args_list] == [
+        ["panel", "mirror"],
+        ["lights", "mirror"],
+    ]
 
 
 def test_ota_preview_and_partial_failure_summary(
@@ -95,8 +118,10 @@ def test_ota_preview_and_partial_failure_summary(
         calls.append(command)
         return 5 if "--device-id=lights" in command else 0
 
-    monkeypatch.setattr(cli, "run_or_print", run)
-    monkeypatch.setattr(cli, "required_platformio_invocation", lambda **_kw: ["platformio"])
+    monkeypatch.setattr(bridge_commands, "run_or_print", run)
+    monkeypatch.setattr(
+        bridge_commands, "required_platformio_invocation", lambda **_kw: ["platformio"]
+    )
     assert cli.main(["ota", "--all"]) == 1
     output = capsys.readouterr().out
     assert "OTA targets: panel, lights; profile: littlefs" in output
@@ -656,6 +681,8 @@ def test_mixed_hardware_rejects_wrong_profile_before_execution(
         operations, "run_or_print", lambda *_a, **_kw: pytest.fail("must not execute")
     )
     monkeypatch.setattr(cli, "write_output_tree", lambda *_a, **_kw: pytest.fail("must not write"))
+    monkeypatch.setattr(bridge_commands, "run_or_print", cli.run_or_print)
+    monkeypatch.setattr(bridge_commands, "write_output_tree", cli.write_output_tree)
     assert cli.main(arguments) == 2
 
 
@@ -959,8 +986,10 @@ def test_verified_ota_stops_before_next_device(
         calls.append(kind)
         return int(kind == fail_at)
 
-    monkeypatch.setattr(cli, "run_or_print", run)
-    monkeypatch.setattr(cli, "required_platformio_invocation", lambda **_kw: ["platformio"])
+    monkeypatch.setattr(bridge_commands, "run_or_print", run)
+    monkeypatch.setattr(
+        bridge_commands, "required_platformio_invocation", lambda **_kw: ["platformio"]
+    )
     assert cli.main(["ota", "--all", "--verify"]) == int(fail_at is not None)
     expected = ["build", "upload", "probe", "upload", "probe"]
     assert calls == (expected[: expected.index(fail_at) + 1] if fail_at else expected)
@@ -972,6 +1001,6 @@ def test_verified_ota_failure_stops_later_hardware_profiles(
 ) -> None:
     """A first-profile failure must not start a build for the second family."""
     run_profile = Mock(return_value=1)
-    monkeypatch.setattr(cli, "_ota_profile", run_profile)
+    monkeypatch.setattr(bridge_commands, "_ota_profile", run_profile)
     assert cli.main(["ota", "--all", "--verify-mirror", "--dry-run"]) == 1
     run_profile.assert_called_once()

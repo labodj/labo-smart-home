@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .errors import StackConfigError
 
+DEFAULT_OUTPUT_DIR = Path("generated")
+
 
 def stack_config_path(explicit: Path | None) -> Path:
     """Prefer an explicit config; otherwise find the nearest installation root."""

@@ -2097,7 +2097,9 @@ def test_inspection_does_not_write_or_probe(
         cli_runtime, "platformio_invocation", lambda: pytest.fail("unexpected probe")
     )
     monkeypatch.setattr(
-        cli, "subprocess_env_with_ota_password", lambda *_a, **_k: pytest.fail("unexpected prompt")
+        cli.bridge_commands,
+        "subprocess_env_with_ota_password",
+        lambda *_a, **_k: pytest.fail("unexpected prompt"),
     )
     assert cli.main([*command, "--config", str(config_path)]) == 0
     assert not (tmp_path / "generated").exists()
