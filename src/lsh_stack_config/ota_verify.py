@@ -73,30 +73,44 @@ class Mirror:
 
     def matches(self, codec: str) -> bool:
         """Check topology identity, packed length, padding and each published bit."""
+        return self.problem(codec) is None
+
+    def problem(self, codec: str) -> str | None:
+        """Return the first unmet condition without logging MQTT payloads."""
         if self.values.get(f"{self.home}/$state") != b"ready":
-            return False
-        details = _decode(self.values.get(self.conf, b""), codec)
-        state = _decode(self.values.get(self.state, b""), codec)
-        if (
-            not isinstance(details, dict)
-            or details.get("n") != self.name
-            or type(details.get("p")) is not int
-            or details.get("p") != 1
-            or type(details.get("v")) is not int
-            or details.get("v") != WIRE_MAJOR
-        ):
-            return False
+            return "Homie state missing or not ready."
+        if self.conf not in self.values or self.state not in self.values:
+            return "Missing controller details or packed state."
+        details = _decode(self.values[self.conf], codec)
+        if not isinstance(details, dict) or type(details.get("p")) is not int or details["p"] != 1:
+            return "Invalid controller details payload."
+        if type(details.get("v")) is not int or details["v"] != WIRE_MAJOR:
+            return "Incompatible wire protocol version."
+        return self._state_problem(details, codec)
+
+    def _state_problem(self, details: dict[str, object], codec: str) -> str | None:
         order = details.get("a")
-        if not isinstance(order, list) or not all(type(i) is int for i in order):
-            return False
-        if len(order) != len(self.ids) or set(order) != self.ids:
-            return False
-        bits = _packed_bits(state, len(order))
-        return bits is not None and all(
-            self.values.get(f"{self.home}/{node}/state")
-            == (b"true" if bits & (1 << index) else b"false")
-            for index, node in enumerate(order)
-        )
+        if (
+            details.get("n") != self.name
+            or not isinstance(order, list)
+            or not all(type(i) is int for i in order)
+            or len(order) != len(self.ids)
+            or set(order) != self.ids
+        ):
+            return "Unexpected controller identity or actuator topology."
+        bits = _packed_bits(_decode(self.values[self.state], codec), len(order))
+        if bits is None:
+            return "Invalid packed state payload."
+        return self._actuator_problem(order, bits)
+
+    def _actuator_problem(self, order: list[int], bits: int) -> str | None:
+        for index, node in enumerate(order):
+            actual = self.values.get(f"{self.home}/{node}/state")
+            if actual not in (b"true", b"false"):
+                return f"Missing or invalid Homie state for actuator {node}."
+            if (actual == b"true") != bool(bits & (1 << index)):
+                return f"State mismatch for actuator {node}."
+        return None
 
 
 _PROBE_SECONDS = 60
@@ -147,6 +161,12 @@ def _ping_status(payload: bytes | bytearray, codec: str) -> tuple[bool, str] | N
     return True, "Controller synchronized. Check Homie readiness, topology and state mirror."
 
 
+def _failure_reason(mirror: Mirror | None, codec: str, reason: str) -> str:
+    if mirror is not None:
+        return mirror.problem(codec) or reason
+    return reason
+
+
 def verify(
     config: Path, service: str, topic: str, codec: str, mirror: Mirror | None = None
 ) -> bool:
@@ -190,7 +210,9 @@ def verify(
             if subscribed and time.monotonic() >= next_ping:
                 sent = client.publish(service, ping, qos=1).rc == mqtt.MQTT_ERR_SUCCESS
                 next_ping = time.monotonic() + 3
-        sys.stderr.write(f"{topic}: {reason}\n")
+        sys.stderr.write(
+            f"{topic}: {_failure_reason(mirror if healthy else None, codec, reason)}\n"
+        )
         return False
     finally:
         client.disconnect()
@@ -218,6 +240,9 @@ def verify_device(config: Path, deployment: Path, key: str, mode: str) -> bool:
 if __name__ == "__main__":
     try:
         if not verify_device(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]):
-            sys.exit(f"Timed out verifying {sys.argv[4]} for {sys.argv[3]} after 60 seconds")
+            sys.exit(
+                f"Timed out verifying {sys.argv[4]} for {sys.argv[3]} "
+                f"after {_PROBE_SECONDS} seconds"
+            )
     except (KeyError, OSError, ValueError) as exc:
         sys.exit(f"Bridge verification failed: {exc}")

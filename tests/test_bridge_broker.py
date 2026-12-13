@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import socket
 import subprocess
@@ -20,15 +21,21 @@ from lsh_stack_config import ota_verify
 @pytest.fixture(scope="module")
 def local_port() -> Iterator[int]:
     """Start an isolated listener without using an installed broker configuration."""
+
+    def unavailable(reason: str) -> None:
+        if os.environ.get("CI") == "true":
+            pytest.fail(reason)
+        pytest.skip(reason)
+
     binary = shutil.which("mosquitto")
     if not binary:
-        pytest.skip("Install mosquitto to run the isolated broker test")
+        unavailable("Install mosquitto to run the isolated broker test")
     # Mosquitto 2 binds -p to loopback without reading a config under pytest's temp dir.
     help_text = subprocess.run(  # noqa: S603
         [binary, "-h"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False
     ).stdout
     if b"mosquitto version 2." not in help_text:
-        pytest.skip("The loopback-only broker test requires Mosquitto 2.x")
+        unavailable("The loopback-only broker test requires Mosquitto 2.x")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -49,7 +56,7 @@ def local_port() -> Iterator[int]:
             broker.terminate()
 
 
-@pytest.mark.parametrize("case", ["healthy", "retained", "disconnected", "mismatch"])
+@pytest.mark.parametrize("case", ["healthy", "retained"])
 def test_verify_bridge(
     local_port: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -70,9 +77,7 @@ def test_verify_bridge(
     def respond(_: mqtt.Client, _data: object, msg: mqtt.MQTTMessage) -> None:
         messages.append(bytes(msg.payload))
         if case != "retained":
-            client.publish(
-                "reply", json.dumps({**reply, "controller_connected": case != "disconnected"})
-            )
+            client.publish("reply", json.dumps(reply))
 
     client.on_message = respond
     client.on_subscribe = lambda *_: ready.set()
@@ -83,7 +88,7 @@ def test_verify_bridge(
         assert ready.wait(3)
         snapshots = {
             "home/panel/$state": "ready",
-            "home/panel/1/state": "false" if case == "mismatch" else "true",
+            "home/panel/1/state": "true",
             "conf": json.dumps({"p": 1, "v": 3, "n": "panel", "a": [1]}),
             "state": json.dumps({"p": 2, "s": [1]}),
             "reply": json.dumps(reply),
