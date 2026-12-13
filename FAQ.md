@@ -1,5 +1,8 @@
 # LSH FAQ
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 This page answers the common "should I use this?" and "how should I approach it?"
 questions that come up when evaluating LSH.
 

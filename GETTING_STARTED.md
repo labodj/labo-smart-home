@@ -1,5 +1,8 @@
 # Getting Started With LSH
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 A wall button and a relay can work locally on the controller. The ESP32 bridge makes
 their state visible over MQTT. A coordinator is useful when a button should also control
 something on another device.
@@ -8,10 +11,28 @@ something on another device.
 
 Follow the [Quick Start](./README.md#quick-start) with Python 3.11+ and PlatformIO Core.
 Downloads need an internet connection. You can complete this part at your desk with the
-boards unplugged. The rest of this guide assumes you are inside `my-lsh-installation/`
-with its local `lsh-stack.pyz`. On Windows, substitute `py` for `python` if needed. From
-a source checkout you can use the absolute path to `lsh-stack.py` instead; an installed
-package provides the `lsh-stack` command.
+boards unplugged. The rest of this guide assumes you are inside `my-home/` with its
+local `lsh-stack.pyz`. On Windows, substitute `py` for `python` if needed. From a source
+checkout you can use the absolute path to `lsh-stack.py` instead; an installed package
+provides the `lsh-stack` command.
+
+### Choose the guided answers
+
+1. Confirm the Controllino Maxi and ESP32 DevKit pair. For a different board, review the
+   [hardware guide](./HARDWARE_OVERVIEW.md) first.
+2. Keep `panel` as the first controller. Add more only when needed.
+3. Enter `light` and `R0` for the sample relay.
+4. Enter `wall_button` and `A0`, then select `light`. Enter actual pin labels for
+   hardware. The wizard never guesses a pin.
+5. Skip MQTT for a local build. For [live checks](./COMMANDS.md#check-live-devices),
+   enter a broker host, port and optional username. Supply the password through
+   `LSH_OTA_PASSWORD` or the password prompt. The launcher uses JSON for MQTT.
+   [MsgPack](./GLOSSARY.md) is an advanced option.
+6. Verify `wall_button (A0) -> light (R0)`. Type `:back` to revise, `:quit` to stop, or
+   confirm to create the files. Accept the optional build or run
+   `python lsh-stack.pyz setup` later.
+
+### Check the build
 
 After `new`, `status` lists the two source TOMLs and may say that generated files are
 incomplete. Its next action is `setup`. Setup installs the core generator, generates and
@@ -47,10 +68,12 @@ pin = "A0"
 short = "light"
 ```
 
-The normal starter already has these tables. If you used `new --interactive`, it created
-the named controllers with empty I/O lists. Add the tables under your own device name. A
-broker entered in the wizard configures the **OTA updater**. Provision the ESP32's own
-Wi-Fi and MQTT connection when setting up the physical bridge.
+Both guided and sample projects include the tables. Guided projects let the generator
+assign IDs. Preserve the generated ID lock and do not copy sample IDs over existing
+assignments. If you used `new --interactive`, it created the named controllers with
+empty I/O lists. Add the tables under your own device name. A broker entered in the
+wizard configures the **OTA updater**. Provision the ESP32's own Wi-Fi and MQTT
+connection when setting up the physical bridge.
 
 Run `python lsh-stack.pyz setup` again after editing. Use
 `python lsh-stack.pyz explain panel` for the generated device summary and
@@ -68,6 +91,11 @@ Run `python lsh-stack.pyz setup` again after editing. Use
 
    ```bash
    python lsh-stack.pyz core upload panel --port PORT
+   ```
+
+   Switch to the ESP32 and identify its own port first.
+
+   ```bash
    python lsh-stack.pyz bridge upload panel --port PORT
    ```
 
@@ -87,7 +115,12 @@ Run `python lsh-stack.pyz setup` again after editing. Use
 | `LSH/panel/bridge`                     | A live service ping reply reports `controller_connected=true` and `runtime_synchronized=true`.                     |
 | `LSH/panel/conf` and `LSH/panel/state` | The announced topology and packed state agree. Retained snapshots can be read even when the controller is offline. |
 
-To get a fresh reply, follow
+With the built-in broker configuration and uv, run
+`python lsh-stack.pyz bridge verify panel`. Look for an online bridge, connected
+controller, synchronization and matching Homie states. This sends a service ping without
+switching a relay.
+
+For a manual check, follow
 [Send a service ping](./TROUBLESHOOTING.md#send-a-service-ping). If only the bridge is
 reachable, check the UART path, baud and serial codec at both ends. With MQTT MsgPack,
 configure your viewer to decode binary payloads. See

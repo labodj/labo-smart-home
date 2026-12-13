@@ -163,6 +163,7 @@ def test_doctor_provides_repair_commands_for_custom_config_path(
     (config.path.parent / "generated/platformio-core-targets.py").unlink()
     assert cli.main(["doctor", "--config", str(config.path)]) == 1
     output = capsys.readouterr().out
+    assert output.count("generated files need attention:\n") == 1
     assert "missing or unreadable generated/platformio-core-targets.py" in output
     assert "generate --config 'custom stack.toml'" in output
     assert "doctor --config 'custom stack.toml'" in output
@@ -362,3 +363,40 @@ def test_status_checks_ota_verifier_from_render_plan(
     report = status.inspect_stack_status(config, generated)
     assert report.generated_missing == (verifier,)
     assert "key files present" not in status.render_stack_status(report)
+
+
+def test_command_menu_is_local_and_parseable(
+    configured_stack: tuple[StackConfig, JsonObject],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Check that the offline menu uses the configured devices and the real CLI grammar."""
+    config, _ = configured_stack
+    monkeypatch.setattr(cli, "load_stack_config", lambda _: config)
+    monkeypatch.setattr("lsh_stack_config.commands.lsh_stack_command", lambda: "lsh-stack")
+    capsys.readouterr()
+    assert cli.main(["commands"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert "lsh-stack core build panel" in lines
+    assert "lsh-stack bridge build lights" in lines
+    assert "lsh-stack bridge verify panel" not in lines
+    parser = cli._parser()  # noqa: SLF001
+    for line in lines:
+        if line.startswith("lsh-stack "):
+            parser.parse_args(shlex.split(line)[1:])
+            if " upload " in line:
+                assert "--dry-run" in line
+
+
+@pytest.mark.parametrize(
+    "targets", [[], ["unknown"], ["panel", "--all"], ["panel", "--port", "COM3"], ["panel"]]
+)
+def test_verify_requires_a_valid_target_and_broker(
+    configured_stack: tuple[StackConfig, JsonObject],
+    targets: list[str],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fail before any connection when targets or the MQTT settings are missing."""
+    assert configured_stack[0].deploy.bridge.ota is None
+    assert cli.main(["bridge", "verify", *targets]) == 2
+    assert "lsh-stack error" in capsys.readouterr().err

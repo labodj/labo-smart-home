@@ -45,7 +45,7 @@ jobs:
             range="$BASE..$GITHUB_SHA"
           fi
           if [[ -n "$BASE" && -n "$range" ]] &&
-             git diff --no-renames --quiet "$range" -- . ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md' &&
+             git diff --no-renames --quiet "$range" -- . ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md' ':(exclude)examples/README.md' ':(exclude)assets/how-it-works.svg' &&
              changed=$(git diff --no-renames --name-only "$range" -- .) && [[ -n "$changed" ]]; then
             docs=true
           fi
@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: labodj/lsh-core
-          ref: aca1cc0395bb259c8049b68f10c798e068a4406a # lsh-core v4.0.5
+          ref: 77b1da06dc67f895ee62f90e0a36f66b5ef46d13 # lsh-core v4.0.6
           path: lsh-core
 
       - name: Set up Node.js
@@ -90,6 +90,9 @@ jobs:
       - name: Install Python dependencies
         working-directory: labo-smart-home
         run: uv sync --locked --all-groups
+
+      - name: Install local MQTT test broker
+        run: sudo apt-get update && sudo apt-get install -y mosquitto
 
       - name: Run quality gate
         working-directory: labo-smart-home

@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from . import __version__
 
-TEMPLATE_VERSION = 7
-CORE_BASELINE = "4.0.5"
+TEMPLATE_VERSION = 8
+CORE_BASELINE = "4.0.6"
 
 STACK_TEMPLATE = (
     "#:schema https://raw.githubusercontent.com/labodj/labo-smart-home/"
@@ -242,8 +242,8 @@ lib_ldf_mode = deep
 lib_compat_mode = strict
 lib_deps =
     ESP32Async/AsyncTCP @ ^3.5.0
-    labodj/homie-v5 @ ^4.1.6
-    labodj/lsh-bridge @ ^1.9.7
+    labodj/homie-v5 @ ^4.1.7
+    labodj/lsh-bridge @ ^1.9.9
 build_unflags =
     -std=gnu++11 -std=gnu++17 -std=gnu++20 -std=gnu++23
 build_flags =
@@ -567,9 +567,9 @@ Do not edit files under `generated/`; they are recreated from the TOML files.
 
 ## First Setup
 
-The standard starter includes an A0 wall button and an R0 relay. Interactive projects
-start with named controllers and empty I/O lists. Check your device names and actual
-wiring in `core/lsh_devices.toml` before connecting hardware.
+Your controllers: {devices}. The default bridge profile is `littlefs`.
+Check each button, relay and pin in `core/lsh_devices.toml` before connecting hardware.
+The interactive skeleton needs wiring assignments. Guided projects include your choices.
 Then run setup from this folder:
 
 ```bash
@@ -579,8 +579,12 @@ Then run setup from this folder:
 It creates missing core/bridge project files, generates and checks `generated/`, then
 uses the PlatformIO CLI to build every selected controller and each primary bridge
 profile assigned to those devices. Devices with the same profile share one binary.
-Look for `core/.pio/build/core_<device>/firmware.hex` and, with the default bridge
-profile, `bridge/.pio/build/bridge_littlefs/firmware.bin`. Setup builds locally.
+Default build outputs:
+
+{artifacts}
+- Shared ESP32 profile: `bridge/.pio/build/bridge_littlefs/firmware.bin`
+
+Setup compiles locally and leaves connected devices untouched.
 PlatformIO installed by the VS Code extension is detected automatically.
 For the physical bring-up, see the USB instructions in `generated/README.generated.md`.
 Watch your Homie device's `$state` and a fresh `LSH/<device>/bridge` service reply
@@ -609,27 +613,28 @@ In VSCode, open `core/` or `bridge/` and use the same environments from Platform
 Project Tasks. The local projects stay buildable without `generated/`; stack files are
 an overlay for richer fleet workflows.
 
-## Daily Commands
+## Return to this project
 
-```bash
-{lsh_stack_command} core list
-{lsh_stack_command} core build --all
-{lsh_stack_command} bridge build --debug
-{lsh_stack_command} bridge upload panel --port /dev/ttyUSB0
-{lsh_stack_command} bridge monitor panel --port /dev/ttyUSB0
-{lsh_stack_command} ota panel --dry-run
-{lsh_stack_command} ota --all
-{lsh_stack_command} dev local
-{lsh_stack_command} dev release
-{lsh_stack_command} templates diff
-{lsh_stack_command} templates apply
-```
+Run `{lsh_stack_command} commands` for current names and profiles.
+These examples use `{device}`. Run one command at a time.
 
-Replace `panel` and the serial port with your real device. OTA requires the first USB
-flash, Homie/Wi-Fi provisioning, and `[deploy.bridge.ota]` in `lsh_stack.toml`.
-`--debug` preserves the selected bridge family; migration profiles must be explicit.
-Commands find the installation from subdirectories; use `../lsh-stack.pyz` from `core/`
-or `bridge/` when using the copied zipapp. `--config` always takes precedence.
+| Task | Command |
+| --- | --- |
+| Review the controller | `{lsh_stack_command} explain {device}` |
+| Build its firmware | `{lsh_stack_command} core build {device}` |
+| List bridge profiles | `{lsh_stack_command} bridge list` |
+| Build the bridge | `{lsh_stack_command} bridge build {device}` |
+| Review template changes | `{lsh_stack_command} templates diff` |
+
+### After first USB setup
+
+Follow the per-board upload instructions in `generated/README.generated.md`.
+After provisioning Wi-Fi and MQTT, configure `[deploy.bridge.ota]` and run setup again.
+With uv installed, `{lsh_stack_command} bridge verify {device}` checks live state.
+Preview an update with `{lsh_stack_command} ota {device} --dry-run` before uploading.
+
+From `core/` or `bridge/`, use `../lsh-stack.pyz` for the copied launcher.
+An explicit `--config` takes precedence over parent-directory discovery.
 
 For Node-RED import `generated/node-red-flow.json`, select a broker in both MQTT nodes,
 review the disabled flow, then enable/deploy it manually. See `generated/node-red-setup.md`.

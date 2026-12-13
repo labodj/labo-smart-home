@@ -80,6 +80,32 @@ export = json.loads(Path("generated/lsh-stack-config.json").read_text())
 topics = export["coordinator"]["subscriptions"]
 assert {"homie/5/panel/$state", "LSH/panel/bridge", "LSH/panel/conf", "LSH/panel/state"} <= topics.keys()
 PY
+
+  # Reuse the starter's generator for the multi-controller lab. No extra builds.
+  if [[ "${LSH_DOCS_ONLY:-false}" != true ]]; then
+    export LSH_CORE_TOOL="$PWD/core/.pio/libdeps/core_panel/lsh-core/tools/generate_lsh_static_config.py"
+  fi
+  printf '%s\n' \
+    y panel y hall n \
+    light R0 y desk R1 n lamp R0 n \
+    wall_button A0 1 y reading A1 2 n entrance A0 1 n \
+    y localhost 1883 '' y n |
+    python lsh-stack.pyz new "$tmpdir/guided" --guided
+  cd "$tmpdir/guided"
+  python lsh-stack.pyz generate
+  python lsh-stack.pyz check
+  python lsh-stack.pyz commands
+  python lsh-stack.pyz bridge verify --all --dry-run
+  python lsh-stack.pyz ota panel --dry-run --verify-mirror
+  echo 'long = { network = true, fallback = "do_nothing" }' >>core/lsh_devices.toml
+  cat >>lsh_stack.toml <<'RULE'
+[[network_clicks]]
+source = "hall.entrance"
+type = "long"
+actors = [{ device = "panel", actuators = ["light"] }]
+RULE
+  python lsh-stack.pyz generate
+  python lsh-stack.pyz doctor
 )
 
 printf 'y\nsalotto,cucina\njson\n\n' | python "$archive" new "$tmpdir/installation" --interactive

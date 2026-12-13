@@ -1,5 +1,8 @@
 # LSH Glossary
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 Some LSH terms carry specific meanings across the public repositories. This glossary
 keeps those meanings in one place.
 

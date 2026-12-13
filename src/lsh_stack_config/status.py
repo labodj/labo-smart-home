@@ -35,7 +35,8 @@ class StackStatus:
     core_tool_ready: bool
     generated_missing: tuple[Path, ...]
     warnings: tuple[str, ...]
-    first_device: str | None = None
+    controllers: tuple[str, ...] = ()
+    bridges: tuple[str, ...] = ()
     validation: str = "not verified (run setup)"
     generated_problems: tuple[str, ...] = ()
     local_dependencies: tuple[bool, bool] | None = None
@@ -48,7 +49,8 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
     bridge_project = config.platformio.bridge_project or config.path.parent / "bridge"
     core_tool, core_tool_ready = _core_tool_status(config, core_project)
     generated_missing: tuple[Path, ...] = ()
-    first_device = None
+    controllers: tuple[str, ...] = ()
+    bridges: tuple[str, ...] = ()
     validation = "not verified (run setup)"
     problems: list[str] = []
     modes = None
@@ -63,7 +65,8 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
             files = render_output_tree(output_dir, config, stack)
             generated_missing = tuple(path for path in files if not path.is_file())
             problems = check_rendered_files(files)
-            first_device = next(iter(stack_build_plan(config, stack).core_devices), None)
+            plan = stack_build_plan(config, stack)
+            controllers, bridges = plan.core_devices, plan.bridge_devices
             validation = "valid"
         except StackConfigError as exc:
             validation = f"invalid: {exc}"
@@ -76,7 +79,8 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
         core_tool=core_tool,
         core_tool_ready=core_tool_ready,
         generated_missing=generated_missing,
-        first_device=first_device,
+        controllers=controllers,
+        bridges=bridges,
         warnings=tuple(project_warnings(config, output_dir)),
         validation=validation,
         generated_problems=tuple(problems),
@@ -128,6 +132,19 @@ def render_stack_status(status: StackStatus) -> str:
         lines.append("warnings:")
         lines.extend(f"- {warning}" for warning in status.warnings)
     lines.extend(f"- {problem}" for problem in status.generated_problems)
+    if status.validation == "valid":
+        lines.append(f"- controllers: {len(status.controllers)} | bridges: {len(status.bridges)}")
+    lines.append("- live devices: not checked")
+    lines.append(f"Command reference: {stack_command('commands', config)}")
+    if status.validation == "valid":
+        lines.extend(
+            [
+                f"Build: {stack_command('setup', config)}",
+                f"Inspect: {stack_command('core', config, 'list')}",
+                f"Bridges: {stack_command('bridge', config, 'list')}",
+                f"Diagnose: {stack_command('doctor', config)}",
+            ]
+        )
     lines.append("next action:")
     lines.append(f"- {_next_action(status)}")
     return "\n".join(lines) + "\n"
@@ -212,7 +229,7 @@ def _ready_action(status: StackStatus) -> str:
     if config.deploy.bridge.ota is not None:
         return f"list bridge devices and profiles with {stack_command('bridge', config, 'list')}"
     guide = display_path(status.output_dir / "README.generated.md")
-    if status.first_device:
-        explain = stack_command("explain", config, *device_arguments(status.first_device))
+    if status.controllers:
+        explain = stack_command("explain", config, *device_arguments(status.controllers[0]))
         return f"run {explain} and follow {guide} for USB upload and first state verification"
     return f"follow {guide} for USB upload and first state verification"

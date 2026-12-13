@@ -31,8 +31,15 @@ npm run smoke:firmware
 The smoke test follows the README from a clean directory. It moves the locally built
 launcher after project creation, runs the installation's copy, and checks the default
 controller HEX, bridge BIN and generated Homie/MQTT subscriptions. It also takes an
-interactive two-controller project through setup and creates a core-only project. When
-editing onboarding commands, update this test and the generated project guide together.
+interactive two-controller project through setup and creates a core-only project. A
+guided two-room exercise reuses the installed generator to check local and distributed
+actions without recompiling. Upload examples run only in dry-run mode.
+
+Install Mosquitto to include the isolated loopback broker tests in `npm run check`. CI
+installs it automatically. These tests cover retained replies, a disconnected controller
+and a stale published state. The same check parses the command reference, checks local
+Markdown links and runs the demo. When editing onboarding commands, update this test and
+the generated project guide together.
 
 ## Python Tooling
 

@@ -15,6 +15,8 @@ config:
   MD041: false
 globs:
   - "README.md"
+  - "COMMANDS.md"
+  - "examples/README.md"
   - "DOCS.md"
   - "FAQ.md"
   - "GENERATOR_ARCHITECTURE.md"

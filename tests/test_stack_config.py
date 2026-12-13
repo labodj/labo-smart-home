@@ -20,6 +20,7 @@ from lsh_stack_config.launcher import command_arg
 from lsh_stack_config.models import JsonObject, StackConfig
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import write_output_tree
+from lsh_stack_config.render_guides import render_generated_readme
 from lsh_stack_config.scaffold_templates import CORE_BASELINE, CORE_BOOTSTRAP_SCRIPT_TEMPLATE
 
 
@@ -1251,10 +1252,11 @@ def test_lsh_stack_setup_bootstraps_core_and_generates(
     assert "lsh-core generator installed; no firmware compiled yet." in output
     assert "firmware builds succeeded" in output
     assert "setup complete" in output
-    assert "next steps (nothing has been flashed):" in output
-    assert "core upload panel --port" in output
-    assert "bridge upload panel --port" in output
-    assert "node-red-flow.json" in output
+    assert "Nothing has been flashed" in output
+    assert "firmware.hex" in output
+    assert "firmware.bin" in output
+    assert " upload panel " not in output
+    assert "README.generated.md" in output
 
 
 def test_setup_next_steps_default_to_bridge_subdirectory(
@@ -1262,7 +1264,7 @@ def test_setup_next_steps_default_to_bridge_subdirectory(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """After building, suggest the unified upload command, not redundant builds."""
+    """Report the bridge build path and the installation-specific command guide."""
     project = tmp_path / "installation"
     project.mkdir()
     config = load_stack_config(
@@ -1280,8 +1282,12 @@ def test_setup_next_steps_default_to_bridge_subdirectory(
     cli._print_setup_next_steps(config, stack, project / "generated")  # noqa: SLF001
 
     output = capsys.readouterr().out
-    assert "bridge --config installation/lsh_stack.toml upload panel --port" in output
-    assert "Node-RED: import installation/generated/node-red-flow.json" in output
+    assert "commands --config installation/lsh_stack.toml" in output
+    guide = render_generated_readme(config, stack, project / "generated")
+    assert "<platformio-project>" not in guide
+    assert "core/.pio/build/" in guide
+    assert "bridge/.pio/build/" in guide
+    assert "installation/bridge/.pio/build/" in output
     assert "bridge build:" not in output
 
 
@@ -1419,10 +1425,10 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     assert (core_project / "src" / "main.cpp").is_file()
     assert (core_project / "include" / "lsh_etl_profile_override.h").is_file()
     bridge_ini = (tmp_path / "lsh-bridge-personal" / "platformio.ini").read_text(encoding="utf-8")
-    assert "version = 7" in bridge_ini
+    assert "version = 8" in bridge_ini
     assert "ESP32Async/AsyncTCP @ ^3.5.0" in bridge_ini
-    assert "labodj/homie-v5 @ ^4.1.6" in bridge_ini
-    assert "labodj/lsh-bridge @ ^1.9.7" in bridge_ini
+    assert "labodj/homie-v5 @ ^4.1.7" in bridge_ini
+    assert "labodj/lsh-bridge @ ^1.9.9" in bridge_ini
     assert (tmp_path / "lsh-bridge-personal" / "src" / "main.cpp").is_file()
     assert (stack_project / "overrides" / "README.md").is_file()
     generated_readme = (stack_project / "generated" / "README.generated.md").read_text(
@@ -1546,6 +1552,7 @@ def test_lsh_stack_ota_builds_and_updates_selected_devices(
     output = capsys.readouterr().out
     assert "platformio run" in output
     assert "bridge-ota.py" in output
+    assert "OTA summary:\n- panel: OK (updated or already current)\n- lights: OK" in output
 
 
 def test_lsh_stack_ota_checks_password_before_building(
@@ -1621,6 +1628,7 @@ def test_lsh_stack_ota_dry_run_does_not_require_platformio(
 
     output = capsys.readouterr().out
     assert "running: platformio run" in output
+    assert "OTA summary:\n- panel: planned\n" in output
     assert "bridge-ota.py" in output
     assert str(tmp_path) not in output
 

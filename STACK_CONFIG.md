@@ -1,5 +1,8 @@
 # Stack Config
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 `lsh_stack.toml` is the deployment layer for Labo Smart Home. It keeps the controller
 profile clean while still giving users one command that generates bridge firmware
 fragments, coordinator configuration and exact Node-RED node settings.
@@ -38,7 +41,9 @@ your installation repository. Generated commands show the config files they use.
 
 ## Quick Start
 
-For the assisted starter, add `--interactive` to the initial `new` command.
+For step-by-step pin assignments, use `new my-home --guided`. Plain `new my-home`
+creates a working sample for a desk build. Use `new my-home --interactive` for a
+skeleton with names, codec and optional broker settings but empty I/O tables.
 
 The starter project has two normal PlatformIO projects, disposable generated files in
 `generated/` and persistent local notes or manual extensions in `overrides/`. When you
@@ -122,23 +127,11 @@ controller.
 
 ## Daily Operations
 
-Choose the command for your task. Replace `panel` and the serial port with your real
-device.
-
-```bash
-python lsh-stack.pyz core list
-python lsh-stack.pyz core build --all --debug
-python lsh-stack.pyz core upload panel --port /dev/ttyACM0
-python lsh-stack.pyz bridge list
-python lsh-stack.pyz bridge build --debug
-python lsh-stack.pyz bridge clean
-python lsh-stack.pyz bridge upload panel --port /dev/ttyUSB0
-python lsh-stack.pyz bridge monitor panel --port /dev/ttyUSB0
-python lsh-stack.pyz ota panel --dry-run
-python lsh-stack.pyz ota panel --debug
-python lsh-stack.pyz ota --all
-python lsh-stack.pyz bridge diagnose --all --duration 30
-```
+See the [command reference](./COMMANDS.md) or run `python lsh-stack.pyz commands`. Use
+`python lsh-stack.pyz status` for an offline summary. For a live check, configure the
+built-in MQTT settings below and run `python lsh-stack.pyz bridge verify panel`. Replace
+`panel` with your device key or `--all`. The probe uses uv and the same synchronization
+and mirror checks as OTA verification, without an upload.
 
 Devices assigned the same bridge firmware profile share its binary. `bridge build`
 compiles the selected profile once. For a mixed installation, check each device's

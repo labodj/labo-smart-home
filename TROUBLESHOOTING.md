@@ -1,5 +1,8 @@
 # LSH Troubleshooting
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 This page gives you a quick path from "something is off" to "I know which layer to
 inspect next."
 
@@ -9,7 +12,23 @@ use [DOCS.md](./DOCS.md).
 
 ## First 60-Second Triage
 
-If you only have one minute, use this shortcut:
+Start with `python lsh-stack.pyz status` in the installation folder. If it reports
+missing build tools, follow the suggested setup step. For stale generated files run
+`python lsh-stack.pyz generate` and repeat `python lsh-stack.pyz doctor`.
+
+For a provisioned bridge with [MQTT configured](./STACK_CONFIG.md#bridge-uploads) and uv
+installed, run `python lsh-stack.pyz bridge verify panel`. Replace `panel` with your
+device key. The probe waits up to 60 seconds for a fresh service reply and matching
+published states. After correcting the issue, repeat the same command.
+
+| Probe result            | What to check next                                                                                    |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- |
+| No fresh reply          | Broker address, credentials, Device ID and MQTT codec. A retained `ready` message alone can be stale. |
+| Controller disconnected | Controller power, UART interface and baud rate.                                                       |
+| Still synchronizing     | Watch for a fresh `conf` followed by `state`.                                                         |
+| Mirror mismatch         | Compare `conf` actuator order, packed state, Homie `$state` and each actuator state.                  |
+
+For a manual check, start with the symptom.
 
 - no MQTT at all: inspect bridge connectivity and Homie setup first
 - `bridge` traffic but no `conf/state/events`: inspect the controller serial path first

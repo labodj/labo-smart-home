@@ -1,5 +1,8 @@
 # Hardware Overview
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 This page describes the hardware pattern used in the current Labo Smart Home
 installation.
 

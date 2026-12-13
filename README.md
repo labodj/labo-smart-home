@@ -1,22 +1,25 @@
 # Labo Smart Home
 
-Labo Smart Home (LSH) lets wired wall buttons operate lights and relays even when Wi-Fi
-goes down. You can also see their state and control them from automation software.
+**Your wired home automation keeps working, even when the network doesn't.**
+
+Physical buttons, local control and open integrations. Build your own home automation
+system with Arduino-compatible controllers and ESP32 bridges.
+
+**[Try the demo](#try-it-without-hardware) · [Build your first system](#quick-start) ·
+[Command reference](./COMMANDS.md)**
 
 [![Inside the reference panel, with the Controllino Maxi and its ESP32 bridge](./assets/photos/current-panel-preview.jpg)](./assets/photos/current-panel-overview.jpg)
 
-Press a wall button and the controller switches its relay locally. The ESP32 publishes
-the new state to an MQTT broker, the service that passes messages between devices and
-apps. In the starter, the button is `wall_button` and the relay is `light`.
+![Local buttons drive relays through the controller. An ESP32 connects it to MQTT for optional room automation and Home Assistant.](./assets/how-it-works.svg)
 
-- **Try it on your computer.** [Simulate a button press](#try-it-without-hardware) with
-  Node.js. You can leave the boards unplugged.
-- **Build your first controller and bridge.** [Create the starter](#quick-start), then
-  [connect the boards and check the relay](./GETTING_STARTED.md#connect-one-controller-and-bridge).
-- **Connect an existing installation.**
-  [Run the coordinator in Node-RED or as a service](./GETTING_STARTED.md#choose-one-orchestration-runtime),
-  or
-  [show your Homie devices in Home Assistant](./DOCS.md#optional-external-homie-discovery).
+## What can I build?
+
+Press a wall button and a wired controller switches a light. That path works without
+Wi-Fi, a server or an app. Add an ESP32 to see the light on your phone, or make a long
+press turn off lights in another room.
+
+The bridge sends updates through an MQTT broker, a service that passes messages between
+devices and apps. You can try the basic idea before choosing any hardware.
 
 ## Try it without hardware
 
@@ -41,166 +44,106 @@ panel/light ON
 
 ## Quick Start
 
-You need [Python 3.11 or newer](https://www.python.org/downloads/). The generator has no
-runtime Python dependencies and does not require `uv`. Firmware compilation also needs
-[PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/).
+Use Python 3.11+ and
+[PlatformIO Core](https://docs.platformio.org/en/latest/core/installation/). No boards
+or MQTT broker are needed to compile. The launcher installs the firmware libraries for
+you.
 
-Download the latest single-file launcher using only Python, create an installation and
-build every selected controller and the bridge profiles assigned to them:
+Download
+[lsh-stack.pyz](https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz)
+into an empty folder. Check `python lsh-stack.pyz new --help` for `--guided`. If the
+release predates this guide, build the matching launcher from the unpacked project ZIP
+instead. Run this in the folder containing `src/`.
 
 ```bash
-python -c "from urllib.request import urlretrieve; urlretrieve('https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz', 'lsh-stack.pyz')"
-python lsh-stack.pyz new my-lsh-installation
-cd my-lsh-installation
-python lsh-stack.pyz status
-python lsh-stack.pyz setup
+python -m zipapp src -m lsh_stack_config.cli:entrypoint -o lsh-stack.pyz
 ```
 
-Use `python3` on systems where Python 3 is installed under that name, or `py` on
-Windows. `setup` stops with a concrete error if PlatformIO is unavailable or any
-firmware fails to build; it does not need connected hardware. Git is not used by
-`lsh-stack` itself, but remains necessary for any PlatformIO dependency deliberately
-declared with a Git URL.
+From the folder with the launcher, start the guided setup.
 
-On success the default starter produces `core/.pio/build/core_panel/firmware.hex` and
-`bridge/.pio/build/bridge_littlefs/firmware.bin`. Use the copy of the launcher in the
-installation directory for future commands. To configure a physical device, follow
-[Connect one controller and bridge](./GETTING_STARTED.md#connect-one-controller-and-bridge).
+```bash
+python lsh-stack.pyz new my-home --guided
+```
 
-Edit `core/lsh_devices.toml` for pins, buttons and relays. Edit `lsh_stack.toml` for
-bridge profiles, MQTT settings and actions shared across devices. The launcher writes
-the deployment files under `generated/`.
-
-## What LSH Is
-
-LSH is a reference stack for wired home automation. A Controllino controller keeps local
-inputs and outputs usable without the network. An ESP32 bridge publishes state and
-accepts commands over MQTT/Homie. A coordinator adds behavior that needs system-wide
-context, while a shared protocol package keeps compact payloads aligned across the
-components.
-
-The launcher installs the controller and bridge libraries through PlatformIO. For
-automations across devices, choose Node-RED for visual flows or the standalone
-coordinator for a Node.js service.
-
-You can adopt the stack in two ways. The recommended first route is the stack
-configurator: edit one controller TOML file, edit one stack TOML file, then generate the
-PlatformIO fragments and orchestration settings. The manual route is still available for
-existing projects, but then you keep controller, bridge, MQTT, coordinator and Node-RED
-values aligned yourself.
-
-LSH is not a packaged plug-and-play smart-home product or the simplest path for a few
-Wi-Fi bulbs. It fits projects whose maintainers are comfortable with electrical
-planning, firmware builds, MQTT services, and gradual integration.
-
-## When LSH Fits
-
-- Your wired controls need to keep working when Wi-Fi or the MQTT broker is unavailable.
-- You prefer small components with clear boundaries over a single all-in-one automation
-  box.
-- You want command IDs, compact keys, and payload shapes defined in one place.
-- You already use, or can reasonably adopt, tools such as PlatformIO, MQTT, Homie,
-  Node.js, or Node-RED.
-- You are looking for a reference implementation shaped by real panels, timing
-  constraints, and maintenance work.
-
-## Current Installation
-
-The reference installation pairs six Controllino Maxi PLCs with six ESP32 bridges.
-[See the panel at full resolution](./assets/photos/current-panel-overview.jpg), or
-explore the original [wiring](./assets/photos/early-build-cable-bundle.jpg) and
-[controller installation](./assets/photos/early-build-controllino-closeup.jpg).
-
-For details on power, UART, level shifting, and panel serviceability, read
-[HARDWARE_OVERVIEW.md](./HARDWARE_OVERVIEW.md).
-
-## Public Repositories
-
-The [documentation map](./DOCS.md#public-repositories) lists the controller, bridge,
-coordinator and optional integrations. For a first installation the launcher selects the
-firmware libraries for you.
-
-## Runtime Shape
+For a desk exercise, accept `panel` and try the example below. For real boards, use your
+own pin assignments. Type `:back` to change an answer or `:quit` to cancel before
+creation.
 
 ```text
-+------------------+     +------------------+     +-------------+     +-----------------------------+
-| lsh-core         |<--->| lsh-bridge       |<--->| MQTT broker |<--->| coordinator / Node-RED node |
-| Controllino side |     | ESP32 bridge     |     | transport   |     | orchestration               |
-+------------------+     +------------------+     +-------------+     +-----------------------------+
+[3/6] panel — relay name: light
+Pin (R0 to R9): R0
+Add another relay? [y/N]: n
+[4/6] panel — button name: wall_button
+Pin (A0 to A9): A0
+Short press toggles which relay? 1. light (R0)
+Select [1]: 1
 ```
 
-Practical boundary summary:
+Skip network setup for now. Review the mapping, confirm creation and choose **yes** to
+build. Downloads may take a few minutes. The launcher never flashes a board during
+setup.
 
-- `lsh-core` implements wired I/O, device topology, local click handling and compact
-  payload encoding.
-- `lsh-bridge` handles the serial handshake, MQTT transport, Homie exposure, cached
-  snapshot replay and bridge-side synchronization.
-- `labo-smart-home-coordinator` maintains registry state, watchdog logic, startup
-  recovery, and distributed click orchestration.
-- `node-red-contrib-lsh-logic` runs the coordinator inside Node-RED.
-- `lsh-protocol` keeps command IDs, compact keys, compatibility metadata, and generated
-  artifacts in sync across the components.
+```bash
+cd my-home
+python lsh-stack.pyz status
+```
 
-Home Assistant is not part of the LSH runtime path. If you want Home Assistant MQTT
-discovery, attach a generic Homie discovery daemon or Node-RED discovery node to the
-Homie topics published by `lsh-bridge`.
+If you skipped compilation, run `python lsh-stack.pyz setup` here. Expect a controller
+`firmware.hex` and a bridge `firmware.bin`. Open `generated/README.generated.md` for
+their exact paths.
 
-For the exact MQTT topics, bootstrap rules, `PING`, `BOOT`, and network-click semantics,
-read [REFERENCE_STACK.md](./REFERENCE_STACK.md).
+- Edit `core/lsh_devices.toml` for physical pins and local actions.
+- Edit `lsh_stack.toml` for shared settings and actions across rooms.
+- Run `setup` after changes. Keep your edits outside `generated/`.
 
-## Start Reading
+Ready for hardware?
+[Connect and check one pair](./GETTING_STARTED.md#connect-one-controller-and-bridge).
+Returning later? Run `python lsh-stack.pyz commands` for examples using your device
+names.
 
-- To contribute to the launcher, follow
-  [Your first change](./GENERATOR_ARCHITECTURE.md#your-first-change).
-- Use [DOCS.md](./DOCS.md) as the public documentation map.
-- Follow [GETTING_STARTED.md](./GETTING_STARTED.md) for a first end-to-end lab setup.
-- Use [STACK_CONFIG.md](./STACK_CONFIG.md) when you want one TOML file to generate
-  bridge, coordinator and Node-RED configuration from a controller profile.
-- Keep [TROUBLESHOOTING.md](./TROUBLESHOOTING.md) nearby once real MQTT traffic and
-  hardware are involved.
+## What do I need?
 
-If you are evaluating LSH for adoption, keep the public examples close to the stock
-configuration for the first successful run. Avoid changing topics, codecs, device names,
-and hardware assumptions all at once. Get a clean controller-to-bridge-to-coordinator
-chain working first, then customize one layer at a time.
+| Goal                          | Requirements                                                     |
+| ----------------------------- | ---------------------------------------------------------------- |
+| Simulate a press              | Node.js LTS and npm                                              |
+| Build firmware                | Python, PlatformIO Core and internet access for downloads        |
+| Switch a relay locally        | Controllino Maxi, compatible power supply and wired button       |
+| Connect a room to the network | ESP32 DevKit, compatible serial interface, Wi-Fi and MQTT broker |
 
-## Technical Direction
+Check [power, signal levels and wiring](./HARDWARE_OVERVIEW.md) before connecting the
+boards. The [reference installation](./assets/photos/current-panel-overview.jpg) uses
+six controller and bridge pairs.
 
-A few design choices have stayed consistent through the years:
+## Try a real automation
 
-- wired controllers first, network second
-- local logic must keep working when Wi-Fi or the broker misbehaves
-- shared protocol contracts avoid copy-pasted constants
-- resource usage matters on both AVR and ESP32 targets
-- topology is treated as static between controller boots
+Start with [one button and one light](./examples/README.md#one-button-one-light). Add a
+second switch in the same room, then a second controller. Give the entrance button two
+jobs. A tap toggles the hallway light. A long press reaches
+[another room](./examples/README.md#control-another-room).
 
-Since `lsh-core` v3.0.0, controller topology is configured from TOML and compiled into
-optimized static profiles. New adopters typically edit `lsh_devices.toml`; a device
-profile no longer needs hand-written C++ topology code or hand-maintained actuator ID
-lookup tables.
+## Add optional integrations
 
-The public stack composer adds the deployment layer on top of that controller profile.
-`lsh_stack.toml` keeps MQTT codec choices, Node-RED context exports and distributed
-network-click actor targets outside the firmware TOML, while still generating the
-bridge/coordinator contract and exact Node-RED node settings. It also emits PlatformIO
-fragments for per-device controller environments and stack-wide bridge firmware
-profiles. Bridges assigned the same profile share one binary, with device-specific
-uploads available as IDE targets.
+- **Link rooms.** Choose
+  [one coordinator](./GETTING_STARTED.md#choose-one-orchestration-runtime), either a
+  standalone service or a Node-RED flow.
+- **See lights in Home Assistant.**
+  [Set up discovery](./examples/README.md#see-your-lights-in-home-assistant) to turn the
+  device descriptions published by the bridge into entities.
 
-The [stack configuration reference](./STACK_CONFIG.md) covers per-device bridge
-profiles, Node-RED import, USB and OTA, template updates and switching between registry
-and local libraries. For a small controller-only project run
-`python lsh-stack.pyz new-core my-lsh-core` and build `core_panel` in the new directory.
+## Find a guide or component
 
-## Public History
+[![Latest release](https://img.shields.io/github/v/release/labodj/labo-smart-home)](https://github.com/labodj/labo-smart-home/releases/latest)
+[![CI](https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml/badge.svg)](https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml)
 
-LSH did not begin as a clean public multi-repo design. Early versions were much more
-monolithic, and a lot of automation logic lived in large Node-RED flows. Over time, the
-project was split into reusable pieces: controller runtime, ESP32 bridge runtime,
-protocol source of truth, standalone coordinator and a thin Node-RED wrapper.
+| I want to…                                  | Start here                                                         |
+| ------------------------------------------- | ------------------------------------------------------------------ |
+| Decide whether LSH fits my project          | [FAQ](./FAQ.md) and [glossary](./GLOSSARY.md)                      |
+| Configure my first installation             | [Getting started](./GETTING_STARTED.md)                            |
+| Look up a build or update command           | [Command reference](./COMMANDS.md)                                 |
+| Customize the TOML files                    | [Stack configuration](./STACK_CONFIG.md)                           |
+| Fix a missing state or failed build         | [Troubleshooting](./TROUBLESHOOTING.md)                            |
+| Understand the design and history           | [Reference stack](./REFERENCE_STACK.md)                            |
+| Find the firmware, protocol or integrations | [Public repositories](./DOCS.md#public-repositories)               |
+| Contribute to the launcher                  | [Your first change](./GENERATOR_ARCHITECTURE.md#your-first-change) |
 
-The repositories were published after years of real-world use, refactoring and cleanup.
-This repository remains the reference-stack entry point, not a runtime peer like
-`lsh-core` or `lsh-bridge`. Its active software surface is intentionally small: the
-`lsh-stack` composer and the quality gates around the public documentation and examples.
-Component release history still lives in the runtime repositories listed above.
+Browse the [full documentation map](./DOCS.md).

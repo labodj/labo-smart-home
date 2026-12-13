@@ -2,7 +2,7 @@
 # requires-python = ">=3.11"
 # dependencies = ["paho-mqtt>=2.1,<3", "msgpack>=1,<2"]
 # ///
-"""Probe one bridge after the Homie updater has confirmed its firmware checksum."""
+"""Check a bridge on demand or after a firmware update."""
 
 from __future__ import annotations
 
@@ -99,16 +99,7 @@ class Mirror:
         )
 
 
-def synchronized(payload: bytes | bytearray, codec: str) -> bool:
-    """Accept only a healthy service reply in the installation's MQTT codec."""
-    reply = _decode(payload, codec)
-    return (
-        isinstance(reply, dict)
-        and reply.get("event") == "service_ping_reply"
-        and reply.get("controller_connected") is True
-        and reply.get("runtime_synchronized") is True
-        and reply.get("bootstrap_phase") == "synced"
-    )
+_PROBE_SECONDS = 60
 
 
 def _connect(config: Path, topics: list[str]) -> mqtt.Client:
@@ -145,6 +136,17 @@ def _connect(config: Path, topics: list[str]) -> mqtt.Client:
     return client
 
 
+def _ping_status(payload: bytes | bytearray, codec: str) -> tuple[bool, str] | None:
+    reply = _decode(payload, codec)
+    if not isinstance(reply, dict) or reply.get("event") != "service_ping_reply":
+        return None
+    if reply.get("controller_connected") is not True:
+        return False, "Bridge online, controller disconnected. Check UART wiring and baud rate."
+    if reply.get("runtime_synchronized") is not True or reply.get("bootstrap_phase") != "synced":
+        return False, "Controller connected but still synchronizing. Check bootstrap and codec."
+    return True, "Controller synchronized. Check Homie readiness, topology and state mirror."
+
+
 def verify(
     config: Path, service: str, topic: str, codec: str, mirror: Mirror | None = None
 ) -> bool:
@@ -153,6 +155,7 @@ def verify(
     subscribed = False
     sent = False
     healthy = False
+    reason = "No fresh PING reply. Check the broker, bridge ID and codec."
 
     def on_subscribe(
         _client: mqtt.Client,
@@ -167,9 +170,9 @@ def verify(
         subscribed = True
 
     def on_message(_client: mqtt.Client, _: object, message: mqtt.MQTTMessage) -> None:
-        nonlocal healthy
+        nonlocal healthy, reason
         if sent and not message.retain and message.topic == topic:
-            healthy = synchronized(message.payload, codec)
+            healthy, reason = _ping_status(message.payload, codec) or (healthy, reason)
         elif mirror is not None and message.topic != topic:
             mirror.values[message.topic] = bytes(message.payload)
 
@@ -177,7 +180,7 @@ def verify(
     client.on_message = on_message
     ping = msgpack.packb({"p": 5}) if codec == "msgpack" else b'{"p":5}'
     try:
-        deadline = time.monotonic() + 60
+        deadline = time.monotonic() + _PROBE_SECONDS
         next_ping = 0.0
         while time.monotonic() < deadline:
             if client.loop(timeout=0.25) != mqtt.MQTT_ERR_SUCCESS:
@@ -187,6 +190,7 @@ def verify(
             if subscribed and time.monotonic() >= next_ping:
                 sent = client.publish(service, ping, qos=1).rc == mqtt.MQTT_ERR_SUCCESS
                 next_ping = time.monotonic() + 3
+        sys.stderr.write(f"{topic}: {reason}\n")
         return False
     finally:
         client.disconnect()

@@ -19,7 +19,12 @@ from .cli_runtime import (
 from .commands import device_arguments, stack_command
 from .composer import compose_stack
 from .core_export import installed_lsh_core_tools, load_core_export
-from .deploy import bridge_usb_target, pio_command, stack_build_plan
+from .deploy import (
+    bridge_usb_target,
+    pio_command,
+    stack_build_plan,
+    uses_generated_bridge_ota_script,
+)
 from .development import development_status, switch_dependencies
 from .doctor import doctor_fix, project_warnings
 from .errors import StackConfigError
@@ -41,6 +46,7 @@ from .render_common import (
 from .scaffold import ensure_project_scaffolds, write_core_starter, write_starter
 from .status import inspect_stack_status, render_stack_status
 from .template_updates import update_templates
+from .wizard import build_now
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -70,6 +76,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "generate": _generate,
         "check": _check,
         "status": _status,
+        "commands": _commands,
         "doctor": _doctor,
         "explain": _explain,
     }
@@ -85,7 +92,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except StackConfigError as exc:
         sys.stderr.write(f"lsh-stack error: {exc}\n")
         return 2
-    except (OSError, EOFError, UnicodeError) as exc:
+    except EOFError:
+        sys.stderr.write("Input ended. Run the command again to finish the dialogue.\n")
+        return 2
+    except (OSError, UnicodeError) as exc:
         sys.stderr.write(f"lsh-stack error: {exc}\n")
         return 2
     except KeyboardInterrupt:
@@ -107,23 +117,21 @@ def _parser() -> argparse.ArgumentParser:
         formatter_class=formatter,
         epilog=f"""\
 Typical flow:
-  {launcher} new my-home
+  {launcher} new my-home --guided
   cd my-home
   {launcher} setup
   {launcher} doctor
 
 Need orientation:
   {launcher} status
-  {launcher} core list
+  {launcher} commands
 
-Build controllers or switch dependencies (never uploads):
+Build controllers (never uploads):
   {launcher} core build --all
-  {launcher} dev local
-  {launcher} dev release
 
-After the first USB bridge flash and Homie setup:
+After USB provisioning and MQTT setup (no updates):
+  {launcher} bridge verify panel
   {launcher} ota --all --dry-run
-  {launcher} ota panel
 """,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -150,14 +158,18 @@ def _add_project_commands(
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
 Example:
-  {launcher} new my-home
+  {launcher} new my-home --guided
   cd my-home
   {launcher} setup
 """,
     )
     new.add_argument("path", metavar="PROJECT_DIR", type=Path, help="project directory to create")
     new.add_argument("--force", action="store_true", help="overwrite existing starter files")
-    new.add_argument(
+    mode = new.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--guided", action="store_true", help="configure local relays and buttons step by step"
+    )
+    mode.add_argument(
         "--interactive", action="store_true", help="ask for device names and MQTT settings"
     )
 
@@ -218,9 +230,13 @@ def _add_ota_commands(
         description="Build a bridge firmware profile and OTA-upload it.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=f"""\
-Examples:
+Preview only:
   {launcher} ota --all --dry-run
+
+Update and restart one bridge:
   {launcher} ota panel
+
+Update and restart two bridges:
   {launcher} ota panel lights
 """,
     )
@@ -273,6 +289,8 @@ Examples:
   {launcher} core build --all
   {launcher} core build panel --profile debug
   {launcher} core clean --all
+
+Write firmware to one board:
   {launcher} core upload panel --port /dev/ttyACM0
 
 USB upload accepts exactly one device. Build and clean require DEVICE or --all.
@@ -317,6 +335,7 @@ def _add_inspection_commands(
         "generate": "generate stack artifacts",
         "check": "validate the stack configuration",
         "status": "show setup progress and the next action",
+        "commands": "show commands for this installation",
     }
     for command, help_text in command_help.items():
         child = subparsers.add_parser(
@@ -346,9 +365,11 @@ def _add_inspection_commands(
 def _add_bridge_and_template_commands(
     subparsers: argparse._SubParsersAction[argparse.ArgumentParser],
 ) -> None:
-    bridge = subparsers.add_parser("bridge", help="build, USB upload, monitor or diagnose bridges")
+    bridge = subparsers.add_parser(
+        "bridge", help="build, USB upload, monitor, diagnose or verify bridges"
+    )
     bridge.add_argument(
-        "action", choices=("list", "build", "clean", "upload", "monitor", "diagnose")
+        "action", choices=("list", "build", "clean", "upload", "monitor", "diagnose", "verify")
     )
     bridge.add_argument("devices", nargs="*", metavar="DEVICE")
     bridge.add_argument("--all", action="store_true", dest="all_devices")
@@ -375,7 +396,18 @@ def _add_config_option(parser: argparse.ArgumentParser) -> None:
 
 
 def _new(args: argparse.Namespace) -> int:
-    return write_starter(absolute_path(args.path), force=args.force, interactive=args.interactive)
+    path = absolute_path(args.path)
+    result = write_starter(path, force=args.force, interactive=args.interactive, guided=args.guided)
+    if not result and args.guided and build_now():
+        config = path / "lsh_stack.toml"
+        # Generated commands must survive removal of the downloaded archive.
+        if Path(sys.argv[0]).suffix == ".pyz" and (path / "lsh-stack.pyz").is_file():
+            return run_or_print(
+                [sys.executable, str(path / "lsh-stack.pyz"), "setup", "--config", str(config)],
+                dry_run=False,
+            )
+        return _setup(argparse.Namespace(config=config))
+    return result
 
 
 def _templates(args: argparse.Namespace) -> int:
@@ -433,6 +465,8 @@ def _bridge(args: argparse.Namespace) -> int:
     if args.duration is not None and args.duration <= 0:
         raise StackConfigError("--duration must be positive.")
     config, stack = _compose(args.config)
+    if args.action == "verify":
+        return _verify_bridges(args, config, stack)
     return bridge_operation(args, config, stack)
 
 
@@ -515,6 +549,10 @@ def _setup(args: argparse.Namespace) -> int:
     sys.stdout.write("[4/4] Building selected controllers and assigned bridge firmware\n")
     build_result = _build_stack_firmware(config, stack)
     if build_result != 0:
+        sys.stderr.write(
+            f"Check the first PlatformIO error above and the project settings "
+            f"in {config_path.parent}. Retry with {stack_command('setup', config)}.\n"
+        )
         return build_result
 
     sys.stdout.write("setup complete\n")
@@ -647,6 +685,63 @@ def _ota_profile(
     return 1 if failures else 0
 
 
+def _verify_command(ota_config: Path, device: str, mode: str) -> list[str]:
+    return [
+        "uv",
+        "run",
+        "--no-project",
+        "--script",
+        str(ota_config.with_name("bridge-verify.py")),
+        str(ota_config),
+        str(ota_config.with_name("lsh-stack-config.json")),
+        device,
+        mode,
+    ]
+
+
+def _verify_bridges(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> int:
+    if args.port or args.profile or args.debug or args.duration is not None:
+        raise StackConfigError(
+            "Use bridge verify DEVICE or bridge verify --all without build or serial options."
+        )
+    devices = selected_devices(
+        tuple(bridge_devices(stack)), args.devices, all_devices=args.all_devices
+    )
+    output = _output_dir(config.path)
+    broker = output / "bridge-ota.json"
+    if not uses_generated_bridge_ota_script(config):
+        raise StackConfigError(
+            f"Configure the built-in [deploy.bridge.ota] MQTT settings in {config.path}, "
+            f"then run {stack_command('generate', config)}."
+        )
+    env = None
+    if not args.dry_run:
+        problems = generated_file_problems(output, config, stack)
+        if problems:
+            raise StackConfigError(
+                f"{problems[0]} Run {stack_command('generate', config)} before verifying."
+            )
+        if not shutil.which("uv"):
+            raise StackConfigError("Install uv to run the MQTT probe, then retry bridge verify.")
+        env = subprocess_env_with_ota_password(broker, dry_run=False)
+    failed = False
+    for device in devices:
+        rc = run_or_print(_verify_command(broker, device, "mirror"), dry_run=args.dry_run, env=env)
+        if rc:
+            sys.stderr.write(
+                f"{device}: verification failed. Check broker settings, Device ID and UART. "
+                f"Run {stack_command('bridge', config, 'diagnose', *device_arguments(device))}."
+                "\n"
+            )
+            failed = True
+        elif not args.dry_run:
+            sys.stdout.write(
+                f"{device}: bridge online, controller connected, synchronized, Homie states match."
+                "\n"
+            )
+    return int(failed)
+
+
 def _upload_and_verify(
     args: argparse.Namespace,
     command: list[str],
@@ -659,17 +754,7 @@ def _upload_and_verify(
     if result:
         return result, f"FAILED ({result}) during upload"
     if args.verify:
-        verify_command = [
-            "uv",
-            "run",
-            "--no-project",
-            "--script",
-            str(ota_config.with_name("bridge-verify.py")),
-            str(ota_config),
-            str(ota_config.with_name("lsh-stack-config.json")),
-            device,
-            args.verify,
-        ]
+        verify_command = _verify_command(ota_config, device, args.verify)
         result = run_or_print(verify_command, dry_run=args.dry_run, env=env)
         if result:
             return result, f"upload OK, verification FAILED ({result})"
@@ -705,6 +790,51 @@ def _check(args: argparse.Namespace) -> int:
     config_path = absolute_path(args.config)
     config, stack = _compose(config_path)
     sys.stdout.write(render_report(config, stack))
+    return 0
+
+
+def _commands(args: argparse.Namespace) -> int:
+    """List operations using local device keys and selected profiles."""
+    config = load_stack_config(absolute_path(args.config))
+    state = inspect_stack_status(config, _output_dir(config.path))
+
+    def show(action: str, *args: str) -> None:
+        sys.stdout.write(stack_command(action, config, *args) + "\n")
+
+    sys.stdout.write("Inspect locally\n")
+    show("status")
+    show("doctor")
+    show("check")
+    show("core", "list")
+    show("bridge", "list")
+    sys.stdout.write("Build locally\n")
+    show("setup")
+    if state.validation != "valid":
+        sys.stdout.write(render_stack_status(state))
+        return 0
+    show("core", "build", "--all")
+    show("bridge", "build")
+    for key in state.controllers:
+        show("core", "build", *device_arguments(key))
+        show("explain", *device_arguments(key))
+    for key in state.bridges:
+        profile = bridge_profiles_for_device(config, key)[0]
+        sys.stdout.write(f"{key} ({profile.name})\n")
+        show("bridge", "build", *device_arguments(key))
+    sys.stdout.write("Preview USB uploads only (replace PORT)\n")
+    for target, devices in (("core", state.controllers), ("bridge", state.bridges)):
+        for key in devices:
+            show(target, "--dry-run", "upload", *device_arguments(key, "--port", "PORT"))
+    if uses_generated_bridge_ota_script(config):
+        sys.stdout.write("Live MQTT verification and OTA previews\n")
+        show("bridge", "verify", "--all")
+        for key in state.bridges:
+            show("bridge", "verify", *device_arguments(key))
+            if bridge_profiles_for_device(config, key)[0].ota:
+                show("ota", *device_arguments(key, "--dry-run"))
+    sys.stdout.write("Template maintenance\n")
+    show("templates", "check")
+    show("templates", "diff")
     return 0
 
 
@@ -886,35 +1016,25 @@ def _build_stack_firmware(config: StackConfig, stack: JsonObject) -> int:
 
 def _print_setup_next_steps(config: StackConfig, stack: JsonObject, output_dir: Path) -> None:
     plan = stack_build_plan(config, stack)
-    sys.stdout.write("next steps (nothing has been flashed):\n")
-    if plan.core_devices:
-        explain = stack_command("explain", config, *device_arguments(plan.core_devices[0]))
-        sys.stdout.write(f"- review one device: {explain}\n")
-    sys.stdout.write("Check wiring and replace PORT with the USB port for each board.\n")
-    for target, devices in (("core", plan.core_devices), ("bridge", plan.bridge_devices)):
-        if devices:
-            usb_args = device_arguments(devices[0], "--port", "PORT")
-            command = stack_command(target, config, "upload", *usb_args)
-            sys.stdout.write(f"- {target} USB upload: {command}\n")
-    sys.stdout.write("- verify the first device state using the detailed guide below.\n")
-    sys.stdout.write(f"- Node-RED: import {display_path(output_dir / 'node-red-flow.json')}\n")
-    if config.deploy.bridge.ota is not None:
-        targets = [
-            key for key in plan.bridge_devices if bridge_profiles_for_device(config, key)[0].ota
-        ]
-        if targets:
-            sys.stdout.write(f"- bridge OTA one: {_stack_ota_cli_command(config, targets[0])}\n")
-        if targets and len(targets) == len(plan.bridge_devices):
-            sys.stdout.write(f"- bridge OTA all: {_stack_ota_cli_command(config)}\n")
-    sys.stdout.write(f"- detailed guide: {display_path(output_dir / 'README.generated.md')}\n")
+    sys.stdout.write("Built locally. Nothing has been flashed.\n")
+    base = config.platformio.core_project or config.core.devices.parent
+    for device in plan.core_devices:
+        env = core_build_env(config, device, plan.default_core_profile)
+        sys.stdout.write(
+            f"- {device}: {display_path(base / '.pio/build' / env / 'firmware.hex')}\n"
+        )
+    bridge_dir = config.platformio.bridge_project or config.path.parent / "bridge"
+    for env in dict.fromkeys(
+        bridge_build_env(config, bridge_profiles_for_device(config, k)[0])
+        for k in plan.bridge_devices
+    ):
+        sys.stdout.write(
+            f"- Bridge: {display_path(bridge_dir / '.pio/build' / env / 'firmware.bin')}\n"
+        )
     sys.stdout.write(
-        "- VSCode users can run the same environments from PlatformIO Project Tasks.\n"
+        f"Next: check wiring and first boot in {display_path(output_dir / 'README.generated.md')}\n"
     )
-
-
-def _stack_ota_cli_command(config: StackConfig, device: str | None = None) -> str:
-    args = ("--all",) if device is None else device_arguments(device)
-    return stack_command("ota", config, *args)
+    sys.stdout.write(f"Command reference: {stack_command('commands', config)}\n")
 
 
 def _bridge_entry(stack: JsonObject, device: str) -> tuple[str | None, JsonObject | None]:

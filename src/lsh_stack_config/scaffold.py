@@ -29,12 +29,14 @@ from .scaffold_templates import (
     STACK_TEMPLATE,
 )
 from .template_updates import MANIFEST, _safe_path, record_templates
-from .wizard import interactive_config
+from .wizard import guided_config, interactive_config
 
 GENERATED_DIR_NAME = "generated"
 
 
-def write_starter(path: Path, *, force: bool, interactive: bool = False) -> int:
+def write_starter(
+    path: Path, *, force: bool, interactive: bool = False, guided: bool = False
+) -> int:
     """Write a complete starter project."""
     _validate_project_dir(path, command="lsh-stack new")
     command = lsh_stack_command()
@@ -42,7 +44,7 @@ def write_starter(path: Path, *, force: bool, interactive: bool = False) -> int:
     local_archive = path / "lsh-stack.pyz"
     if archive.suffix == ".pyz" and archive.is_file():
         command = "python lsh-stack.pyz"
-    files = _starter_files(path, command)
+    files = _starter_files(path)
     for target in (*files, local_archive, path / MANIFEST):
         _safe_path(path, target)
     conflicts = [target for target in files if target.exists() and not force]
@@ -50,11 +52,20 @@ def write_starter(path: Path, *, force: bool, interactive: bool = False) -> int:
         raise StackConfigError(_conflict_message("starter files", conflicts))
     if command == "python lsh-stack.pyz" and local_archive.exists() and not force:
         raise StackConfigError(f"launcher already exists: {local_archive}; refusing to replace it")
-    if interactive:
-        stack, devices = interactive_config()
+    if interactive or guided:
+        stack, devices = guided_config() if guided else interactive_config()
         files[path / "lsh_stack.toml"] = stack
         files[path / "core/lsh_devices.toml"] = devices
 
+    names = list(tomllib.loads(files[path / "core/lsh_devices.toml"])["devices"])
+    files[path / "README.md"] = PROJECT_README_TEMPLATE.format(
+        lsh_stack_command=command,
+        device=names[0],
+        devices=", ".join(names),
+        artifacts="\n".join(
+            f"- Controller `{name}`: `core/.pio/build/core_{name}/firmware.hex`" for name in names
+        ),
+    )
     path.mkdir(parents=True, exist_ok=True)
     (path / "generated").mkdir(exist_ok=True)
     for target, content in files.items():
@@ -65,7 +76,7 @@ def write_starter(path: Path, *, force: bool, interactive: bool = False) -> int:
         shutil.copy2(archive, local_archive)
     record_templates(load_stack_config(path / "lsh_stack.toml"))
 
-    _print_next_steps(path, command, interactive=interactive)
+    _print_next_steps(path, command, interactive=interactive, guided=guided)
     return 0
 
 
@@ -99,9 +110,9 @@ def _validate_project_dir(path: Path, *, command: str) -> None:
         raise StackConfigError(f"{command} target exists but is not a directory: {path}")
 
 
-def _starter_files(path: Path, command: str) -> dict[Path, str]:
+def _starter_files(path: Path) -> dict[Path, str]:
     return {
-        path / "README.md": PROJECT_README_TEMPLATE.format(lsh_stack_command=command),
+        path / "README.md": "",  # Filled after selecting the controllers.
         path / "lsh_stack.toml": STACK_TEMPLATE,
         path / "core" / "lsh_devices.toml": DEVICES_TEMPLATE,
         path / "core" / "platformio.ini": CORE_PLATFORMIO_TEMPLATE,
@@ -241,13 +252,17 @@ def _bridge_project_files(*, bridge_project: Path, generated_dir: Path) -> dict[
     }
 
 
-def _print_next_steps(path: Path, lsh_stack_command: str, *, interactive: bool) -> None:
+def _print_next_steps(
+    path: Path, lsh_stack_command: str, *, interactive: bool, guided: bool
+) -> None:
     sys.stdout.write(f"created starter LSH project at {path}\n")
     wiring = (
         "Named controllers created without I/O assignments."
         if interactive
         else "Example wiring: panel.wall_button (A0) toggles panel.light (R0)."
     )
+    if guided:
+        wiring = "Your local button assignments are ready."
     sys.stdout.write(f"{wiring} Edit core/lsh_devices.toml to match your board.\n")
     sys.stdout.write("next commands:\n")
     sys.stdout.write(f"- cd {command_arg(path)}\n")

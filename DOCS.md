@@ -1,5 +1,8 @@
 # LSH Documentation Map
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 This page helps you decide where to go next in the Labo Smart Home documentation.
 
 Use it when you know what you want to do, but not which file or component repository to
@@ -8,7 +11,10 @@ place.
 
 ## Start Here
 
-- **New to LSH**: start with the [README](./README.md), then come back here.
+- [Try the demo without hardware](./README.md#try-it-without-hardware).
+- [Build up from one button to two rooms](./examples/README.md).
+- [Find a command](./COMMANDS.md) or run `python lsh-stack.pyz status` in your
+  installation folder.
 - **Deciding whether LSH fits your project**: read [FAQ.md](./FAQ.md).
 - **Understanding the runtime model**: open [REFERENCE_STACK.md](./REFERENCE_STACK.md).
 - **Ready to run a first lab**: follow [GETTING_STARTED.md](./GETTING_STARTED.md).

@@ -1,5 +1,8 @@
 # LSH Reference Stack
 
+[Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
+[Examples](./examples/README.md) · [All guides](./DOCS.md)
+
 This document defines the current **public reference stack** for Labo Smart Home.
 
 The base LSH protocol is intentionally transport-agnostic and role-oriented. The public
@@ -203,3 +206,45 @@ sequenceDiagram
 If this model makes sense and you want to wire a first lab, continue with
 [GETTING_STARTED.md](./GETTING_STARTED.md). If you need to locate a specific repository,
 example, or protocol detail, use [DOCS.md](./DOCS.md).
+
+## Technical Direction
+
+A few design choices have stayed consistent through the years:
+
+- wired controllers first, network second
+- local logic must keep working when Wi-Fi or the broker misbehaves
+- shared protocol contracts avoid copy-pasted constants
+- resource usage matters on both AVR and ESP32 targets
+- topology is treated as static between controller boots
+
+Since `lsh-core` v3.0.0, controller topology is configured from TOML and compiled into
+optimized static profiles. New adopters typically edit `lsh_devices.toml`; a device
+profile no longer needs hand-written C++ topology code or hand-maintained actuator ID
+lookup tables.
+
+The public stack composer adds the deployment layer on top of that controller profile.
+`lsh_stack.toml` keeps MQTT codec choices, Node-RED context exports and distributed
+network-click actor targets outside the firmware TOML, while still generating the
+bridge/coordinator contract and exact Node-RED node settings. It also emits PlatformIO
+fragments for per-device controller environments and stack-wide bridge firmware
+profiles. Bridges assigned the same profile share one binary, with device-specific
+uploads available as IDE targets.
+
+The [stack configuration reference](./STACK_CONFIG.md) covers per-device bridge
+profiles, Node-RED import, USB and OTA, template updates and switching between registry
+and local libraries. For a small controller-only project run
+`python lsh-stack.pyz new-core my-lsh-core` and build `core_panel` in the new directory.
+
+## Public History
+
+LSH did not begin as a clean public multi-repo design. Early versions were much more
+monolithic, and a lot of automation logic lived in large Node-RED flows. Over time, the
+project was split into reusable pieces: controller runtime, ESP32 bridge runtime,
+protocol source of truth, standalone coordinator and a thin Node-RED wrapper.
+
+The repositories were published after years of real-world use, refactoring and cleanup.
+This repository remains the reference-stack entry point, not a runtime peer like
+`lsh-core` or `lsh-bridge`. Its active software surface is intentionally small: the
+`lsh-stack` composer and the quality gates around the public documentation and examples.
+Component release history still lives in the runtime repositories in the
+[repository list](./DOCS.md#public-repositories).

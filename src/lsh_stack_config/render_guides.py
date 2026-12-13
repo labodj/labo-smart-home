@@ -19,11 +19,12 @@ from .deploy import (
 )
 from .models import JsonObject, StackConfig
 from .paths import path_from
-from .platformio_utils import path_for_platformio, project_command_path
+from .platformio_utils import path_for_platformio
 from .render_common import (
     bridge_build_env,
     bridge_profiles_for_device,
     bridge_usb_upload_env,
+    core_build_env,
     json_object,
     mqtt_device_name,
     profile_key,
@@ -163,13 +164,10 @@ def _generated_readme_context(
 ) -> _GeneratedReadmeContext:
     stack_root = config.path.parent
     plan = stack_build_plan(config, stack)
-    core_extra_config = path_for_platformio(
-        output_dir / "platformio-core.ini", config.platformio.core_project
-    )
-    bridge_extra_config = path_for_platformio(
-        output_dir / "platformio-bridge.ini",
-        config.platformio.bridge_project,
-    )
+    core_dir = config.platformio.core_project or config.core.devices.parent
+    bridge_dir = config.platformio.bridge_project or stack_root / "bridge"
+    core_extra_config = path_for_platformio(output_dir / "platformio-core.ini", core_dir)
+    bridge_extra_config = path_for_platformio(output_dir / "platformio-bridge.ini", bridge_dir)
     bridge_ota_script_path = (
         output_dir / "bridge-ota.py" if uses_generated_bridge_ota_script(config) else None
     )
@@ -189,8 +187,8 @@ def _generated_readme_context(
         output_dir=output_dir,
         stack_root=stack_root,
         plan=plan,
-        core_project=_project_command_path(config.platformio.core_project, stack_root),
-        bridge_project=_project_command_path(config.platformio.bridge_project, stack_root),
+        core_project=path_from(stack_root, core_dir),
+        bridge_project=path_from(stack_root, bridge_dir),
         core_extra_config=core_extra_config,
         bridge_extra_config=bridge_extra_config,
         bridge_profile_names=", ".join(profile_key(profile) for profile in plan.bridge_profiles),
@@ -208,6 +206,60 @@ def _generated_readme_context(
     )
 
 
+def _daily_guide(ctx: _GeneratedReadmeContext) -> list[str]:
+    def command(action: str, *args: str) -> str:
+        return stack_command(action, ctx.config, *args, config_base_dir=ctx.stack_root)
+
+    lines = [
+        "## Resume this installation",
+        "",
+        "Run these from the installation root.",
+        "",
+        "```bash",
+        command("status"),
+        command("commands"),
+        command("setup"),
+        "```",
+        "",
+        "Default build outputs (check setup for success):",
+        "",
+    ]
+    for key in ctx.plan.core_devices:
+        env = core_build_env(ctx.config, key, ctx.plan.default_core_profile)
+        lines.append(
+            f"- Controller `{key}` ({ctx.plan.default_core_profile.name}): "
+            f"`{ctx.core_project}/.pio/build/{env}/firmware.hex`. "
+            f"Inspect with `{command('explain', *device_arguments(key))}`."
+        )
+    for key in ctx.plan.bridge_devices:
+        profile = bridge_profiles_for_device(ctx.config, key)[0]
+        env = bridge_build_env(ctx.config, profile)
+        lines.append(
+            f"- Bridge `{key}` ({profile.name}): "
+            f"`{ctx.bridge_project}/.pio/build/{env}/firmware.bin`."
+        )
+    lines.extend(
+        [
+            "",
+            "After USB provisioning, press a configured local button and check its relay. "
+            "Check the bridge Device ID and UART connection if the live state fails to follow.",
+            "",
+        ]
+    )
+    if ctx.stack_cli_ota_available:
+        lines.extend(
+            [
+                "Check all bridges via MQTT (requires uv, sends service pings only):",
+                "",
+                "```bash",
+                command("bridge", "verify", "--all"),
+                "```",
+                "",
+            ]
+        )
+    return lines
+
+
 def _readme_intro_section(ctx: _GeneratedReadmeContext) -> list[str]:
     devices_path = path_from(ctx.stack_root, ctx.config.core.devices)
     return [
@@ -217,6 +269,7 @@ def _readme_intro_section(ctx: _GeneratedReadmeContext) -> list[str]:
         "Edit those sources, then regenerate.",
         "Commands below are intended to be run from the stack project root.",
         "",
+        *_daily_guide(ctx),
         "## Regenerate",
         "",
         f"After editing `lsh_stack.toml` or `{devices_path}`:",
@@ -302,18 +355,15 @@ def _readme_platformio_cli_section(ctx: _GeneratedReadmeContext) -> list[str]:
     for target, devices in (("core", ctx.plan.core_devices), ("bridge", ctx.plan.bridge_devices)):
         if not devices:
             continue
-        lines.extend(["Controller" if target == "core" else "Bridge", "", "```bash"])
-        lines.extend(
-            stack_command(
+        for device in devices:
+            cmd = stack_command(
                 target,
                 ctx.config,
                 "upload",
                 *device_arguments(device, "--port", "PORT"),
                 config_base_dir=ctx.stack_root,
             )
-            for device in devices
-        )
-        lines.extend(["```", ""])
+            lines.extend([f"Upload {target} `{device}` only:", "", "```bash", cmd, "```", ""])
     lines.extend(
         [
             "Wait for PlatformIO to report `SUCCESS` for each upload. After first boot, "
@@ -324,28 +374,15 @@ def _readme_platformio_cli_section(ctx: _GeneratedReadmeContext) -> list[str]:
             "",
         ]
     )
-    if ctx.plan.usb_devices:
+    for device in ctx.plan.usb_devices:
+        profile = bridge_profiles_for_device(ctx.config, device)[0]
+        env = bridge_usb_upload_env(ctx.config, profile, device)
         lines.extend(
             [
-                "USB-upload each configured port with its assigned firmware:",
+                f"Upload to the configured port for `{device}`:",
                 "",
                 "```bash",
-                *[
-                    shlex.join(
-                        pio_command(
-                            ctx.bridge_project,
-                            [
-                                bridge_usb_upload_env(
-                                    ctx.config,
-                                    bridge_profiles_for_device(ctx.config, device)[0],
-                                    device,
-                                )
-                            ],
-                            target="upload",
-                        )
-                    )
-                    for device in ctx.plan.usb_devices
-                ],
+                shlex.join(pio_command(ctx.bridge_project, [env], target="upload")),
                 "```",
                 "",
             ]
@@ -368,7 +405,18 @@ def _readme_bridge_ota_section(ctx: _GeneratedReadmeContext) -> list[str]:
     if ctx.stack_cli_ota_available:
         lines.extend(
             [
-                "Build and OTA-upload bridge firmware from the stack CLI:",
+                "Preview the update without contacting the bridge:",
+                "",
+                "```bash",
+                stack_command(
+                    "ota",
+                    ctx.config,
+                    *device_arguments(ctx.sample_ota_device, "--dry-run"),
+                    config_base_dir=ctx.stack_root,
+                ),
+                "```",
+                "",
+                "Build and OTA-upload one bridge:",
                 "",
                 "```bash",
                 stack_command(
@@ -378,7 +426,14 @@ def _readme_bridge_ota_section(ctx: _GeneratedReadmeContext) -> list[str]:
                     config_base_dir=ctx.stack_root,
                 ),
                 *(
-                    [stack_command("ota", ctx.config, "--all", config_base_dir=ctx.stack_root)]
+                    [
+                        "```",
+                        "",
+                        "Update every bridge (optional):",
+                        "",
+                        "```bash",
+                        stack_command("ota", ctx.config, "--all", config_base_dir=ctx.stack_root),
+                    ]
                     if all(
                         bridge_profiles_for_device(ctx.config, key)[0].ota
                         for key in ctx.plan.bridge_devices
@@ -573,13 +628,6 @@ def _coordinator_cli_command(stack: JsonObject, system_config_path: str) -> str:
         *_coordinator_cli_options(options),
     ]
     return shlex.join(command)
-
-
-def _project_command_path(path: Path | None, base_dir: Path) -> str:
-    """Return a readable project path for commands in generated docs."""
-    if path is None:
-        return project_command_path(path)
-    return path_from(base_dir, path)
 
 
 def _coordinator_cli_options(options: JsonObject) -> list[str]:
