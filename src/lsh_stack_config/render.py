@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 from importlib.resources import files as package_files
 from pathlib import Path
 
@@ -82,7 +84,13 @@ def write_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject) 
     for path, content in files.items():
         path.parent.mkdir(parents=True, exist_ok=True)
         _write_if_changed(path, content)
-    # Remove only known disposable outputs, never arbitrary user files.
+    for path in _obsolete_outputs(output_dir, files):
+        path.unlink()
+    return list(files)
+
+
+def _obsolete_outputs(output_dir: Path, files: dict[Path, str]) -> list[Path]:
+    """Only retire named helpers we own. Never sweep user files by extension."""
     optional = (
         "platformio-core-system-tools.py",
         "platformio-bridge-targets.py",
@@ -91,12 +99,9 @@ def write_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject) 
         "bridge-ota.json",
         "bridge-verify.py",
     )
-    stale = [output_dir / name for name in optional]
-    stale.extend((output_dir / "bridge-platformio-flags").glob("*.txt"))
-    for path in stale:
-        if path not in files:
-            path.unlink(missing_ok=True)
-    return list(files)
+    return [
+        path for name in optional if (path := output_dir / name) not in files and path.is_file()
+    ]
 
 
 def render_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject) -> dict[Path, str]:
@@ -146,20 +151,50 @@ def render_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject)
 
 def generated_file_problems(output_dir: Path, config: StackConfig, stack: JsonObject) -> list[str]:
     """Check every expected output without writing files or displaying secrets."""
-    return check_rendered_files(render_output_tree(output_dir, config, stack))
+    return check_rendered_files(output_dir, render_output_tree(output_dir, config, stack))
 
 
-def check_rendered_files(files: dict[Path, str]) -> list[str]:
+def _portable_guide(text: str) -> str:
+    """Ignore the location of the launcher while preserving the commands and arguments."""
+    for line in text.splitlines():
+        launcher, sep, _ = line.partition(" status")
+        if not sep:
+            continue
+        if _is_launcher(launcher):
+            return text.replace(launcher + " ", "<launcher> ")
+    return text
+
+
+def _is_launcher(command: str) -> bool:
+    if command in {"lsh-stack", "python -m lsh_stack_config"}:
+        return True
+    try:
+        interpreter, filename = shlex.split(command.replace("\\", "/"))
+    except ValueError:
+        return False
+    if not re.fullmatch(
+        r"python(?:\d+(?:\.\d+)?)?(?:\.exe)?", Path(interpreter).name, re.IGNORECASE
+    ):
+        return False
+    script = Path(filename)
+    return script.name == "lsh-stack.py" or script.suffix == ".pyz"
+
+
+def check_rendered_files(output_dir: Path, files: dict[Path, str]) -> list[str]:
     """Compare the planned text with disk, normalizing platform line endings."""
-    problems = []
-    for path, expected in files.items():
+    problems = [
+        f"obsolete {display_path(path)}; run generate."
+        for path in _obsolete_outputs(output_dir, files)
+    ]
+    for path, content in files.items():
+        expected = content
         try:
             actual = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
             problems.append(f"missing or unreadable {display_path(path)}; run generate.")
             continue
-        # This guide embeds the invoking launcher's location; it is informational,
-        # so its presence is enough. Compare the other files as UTF-8 text.
-        if path.name != "README.generated.md" and actual != expected:
+        if path.name == "README.generated.md":
+            actual, expected = _portable_guide(actual), _portable_guide(expected)
+        if actual != expected:
             problems.append(f"outdated {display_path(path)}; run generate.")
     return problems

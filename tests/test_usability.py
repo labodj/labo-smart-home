@@ -242,8 +242,29 @@ def test_freshness_checks_contents_not_just_existence(
     config, stack = installation
     directory = config.path.parent / "generated"
     write_output_tree(directory, config, stack)
+    guide = directory / "README.generated.md"
+    original = guide.read_text()
+    launcher = original.split(" status\n", 1)[0].splitlines()[-1]
+    moved = original.replace(launcher, "python '/other project/lsh-stack.pyz'")
+    guide.write_text(moved)
+    assert not generated_file_problems(directory, config, stack)
+    guide.write_text(original.replace(launcher, "other lsh-stack.pyz"))
+    assert any(
+        "README.generated.md" in p for p in generated_file_problems(directory, config, stack)
+    )
+    guide.write_text(moved.replace("firmware.hex", "bad.hex"))
+    assert any(
+        "README.generated.md" in p for p in generated_file_problems(directory, config, stack)
+    )
+    obsolete = directory / "platformio-bridge-batch.py"
+    obsolete.touch()
+    user_file = directory / "bridge-platformio-flags/notes.txt"
+    user_file.write_text("custom")
+    assert any("obsolete" in p for p in generated_file_problems(directory, config, stack))
     unchanged = (directory / "system-config.json").stat().st_mtime_ns
     write_output_tree(directory, config, stack)
+    assert not obsolete.exists()
+    assert user_file.read_text() == "custom"
     assert (directory / "system-config.json").stat().st_mtime_ns == unchanged
     (directory / "platformio-core-targets.py").write_text("# corrupted\n", encoding="utf-8")
     assert any("outdated" in p for p in generated_file_problems(directory, config, stack))

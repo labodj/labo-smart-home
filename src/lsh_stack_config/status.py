@@ -64,7 +64,7 @@ def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
             stack = compose_stack(config, load_core_export(config.core))
             files = render_output_tree(output_dir, config, stack)
             generated_missing = tuple(path for path in files if not path.is_file())
-            problems = check_rendered_files(files)
+            problems = check_rendered_files(output_dir, files)
             plan = stack_build_plan(config, stack)
             controllers, bridges = plan.core_devices, plan.bridge_devices
             validation = "valid"
