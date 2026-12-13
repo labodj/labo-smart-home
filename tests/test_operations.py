@@ -14,7 +14,18 @@ from lsh_stack_config import cli, cli_runtime, scaffold
 from lsh_stack_config.development import switch_dependencies
 from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.parser import load_stack_config
-from lsh_stack_config.platformio_core_targets_script import render_platformio_core_targets_script
+from lsh_stack_config.render import _helper
+
+
+def test_standalone_helpers() -> None:
+    """All four resources are executable source, including the SCons entry points."""
+    for name in (
+        "bridge_ota",
+        "platformio_bridge_targets",
+        "platformio_core_targets",
+        "platformio_core_system_tools",
+    ):
+        compile(_helper(f"{name}.py"), name, "exec")
 
 
 def _local_repositories(root: Path) -> Path:
@@ -141,7 +152,7 @@ def test_core_batch_tasks_use_same_profile_without_shell_or_upload(
         AddCustomTarget=lambda **kwargs: tasks.update({kwargs["name"]: kwargs}),
     )
     namespace = {"env": environment, "Import": lambda _name: None}
-    exec(render_platformio_core_targets_script(), namespace)  # noqa: S102 - generated source under test.
+    exec(_helper("platformio_core_targets.py"), namespace)  # noqa: S102 - generated source under test.
     calls = []
 
     def call(argv: list[str], **kwargs: object) -> int:

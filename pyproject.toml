@@ -58,6 +58,8 @@ convention = "google"
 docstring-code-format = true
 
 [tool.mypy]
+# These scripts run under SCons or the updater environment, outside the CLI.
+exclude = ["^src/lsh_stack_config/resources/"]
 python_version = "3.11"
 strict = true
 warn_unreachable = true

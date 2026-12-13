@@ -1,11 +1,3 @@
-"""Render the controller batch tasks exposed by PlatformIO IDE."""
-
-from __future__ import annotations
-
-
-def render_platformio_core_targets_script() -> str:
-    """Return a helper that builds/cleans the configured profile, never uploads it."""
-    return '''\
 """Generated controller batch tasks. Regenerate with lsh-stack; do not edit."""
 
 import subprocess
@@ -36,4 +28,3 @@ for action in ("build", "clean"):
         description=action.title() + " every controller using this environment's profile",
         always_build=True,
     )
-'''

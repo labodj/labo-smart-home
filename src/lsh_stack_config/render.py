@@ -6,7 +6,6 @@ import json
 from importlib.resources import files as package_files
 from pathlib import Path
 
-from .bridge_ota_script import render_bridge_ota_script
 from .deploy import (
     BridgeOtaArtifacts,
     render_bridge_ota_config,
@@ -15,13 +14,20 @@ from .deploy import (
 )
 from .models import JsonObject, StackConfig
 from .paths import display_path
-from .platformio_bridge_targets_script import render_platformio_bridge_targets_script
-from .platformio_core_system_tools_script import render_platformio_core_system_tools_script
-from .platformio_core_targets_script import render_platformio_core_targets_script
 from .render_common import json_list, json_object
 from .render_guides import render_generated_readme, render_node_red_setup_guide
 from .render_node_red import render_node_red_flow
 from .render_platformio import render_platformio_bridge_ini, render_platformio_core_ini
+
+
+def _helper(name: str) -> str:
+    """Load executable source from the package, including inside the zipapp."""
+    return (
+        package_files("lsh_stack_config")
+        .joinpath("resources")
+        .joinpath(name)
+        .read_text(encoding="utf-8")
+    )
 
 
 def stack_json(stack: JsonObject) -> str:
@@ -106,12 +112,12 @@ def render_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject)
         output_dir / "node-red-setup.md": render_node_red_setup_guide(stack),
         output_dir / "node-red-flow.json": json.dumps(render_node_red_flow(stack), indent=2) + "\n",
         output_dir / "bridge-platformio-flags/bridge.txt": "\n".join(map(str, flags)) + "\n",
-        output_dir / "platformio-core-targets.py": render_platformio_core_targets_script(),
+        output_dir / "platformio-core-targets.py": _helper("platformio_core_targets.py"),
     }
     system_tools = None
     if config.platformio.core_prefer_system_tools:
         system_tools = output_dir / "platformio-core-system-tools.py"
-        files[system_tools] = render_platformio_core_system_tools_script()
+        files[system_tools] = _helper("platformio_core_system_tools.py")
     bridge_targets = None
     bridge_ota = BridgeOtaArtifacts()
     if uses_generated_bridge_ota_script(config):
@@ -119,11 +125,11 @@ def render_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject)
         files[output_dir / "bridge-verify.py"] = (
             package_files("lsh_stack_config").joinpath("ota_verify.py").read_text(encoding="utf-8")
         )
-        files[script] = render_bridge_ota_script()
+        files[script] = _helper("bridge_ota.py")
         files[settings] = stack_json(render_bridge_ota_config(config))
         bridge_ota = BridgeOtaArtifacts(script=script, config=settings)
         bridge_targets = output_dir / "platformio-bridge-targets.py"
-        files[bridge_targets] = render_platformio_bridge_targets_script()
+        files[bridge_targets] = _helper("platformio_bridge_targets.py")
     core_ini, bridge_ini = output_dir / "platformio-core.ini", output_dir / "platformio-bridge.ini"
     files[core_ini] = render_platformio_core_ini(
         config, stack, core_ini, system_tools, output_dir / "platformio-core-targets.py"

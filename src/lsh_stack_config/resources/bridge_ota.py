@@ -1,18 +1,10 @@
-"""Renderer for the generated bridge OTA wrapper script."""
-
-from __future__ import annotations
-
-
-def render_bridge_ota_script() -> str:
-    """Render the generated wrapper around the upstream Homie OTA updater."""
-    return """\
 #!/usr/bin/env python3
-\"\"\"Generated LSH bridge OTA wrapper. Do not edit by hand.
+"""Generated LSH bridge OTA wrapper. Do not edit by hand.
 
 This wrapper only locates the Homie OTA updater and forwards arguments to it.
 OTA settings are not discovered here; generated commands pass them explicitly,
 usually with ``--config generated/bridge-ota.json``.
-\"\"\"
+"""
 
 from __future__ import annotations
 
@@ -167,12 +159,12 @@ def _find_updater(explicit: Path | None) -> Path:
     updater = _find_updater_or_none(candidates)
     if updater is not None:
         return updater
-    searched = "\\n".join(f"- {candidate}" for candidate in candidates)
+    searched = "\n".join(f"- {candidate}" for candidate in candidates)
     print(
-        "Could not find the homie-esp8266 OTA updater.\\n"
+        "Could not find the homie-esp8266 OTA updater.\n"
         "Pass --updater /path/to/homie_ota.py. For automation, you may also "
-        f"provide {UPDATER_ENV} in the process environment.\\n"
-        "Searched:\\n"
+        f"provide {UPDATER_ENV} in the process environment.\n"
+        "Searched:\n"
         f"{searched}",
         file=sys.stderr,
     )
@@ -182,10 +174,10 @@ def _find_updater(explicit: Path | None) -> Path:
 def _print_wrapper_help() -> None:
     print(
         "usage: bridge-ota.py [--updater PATH] --config bridge-ota.json "
-        "--device-id DEVICE firmware\\n\\n"
-        "Generated LSH bridge OTA wrapper.\\n\\n"
-        "Normal use:\\n"
-        "  lsh-stack ota DEVICE... (or --all)\\n\\n"
+        "--device-id DEVICE firmware\n\n"
+        "Generated LSH bridge OTA wrapper.\n\n"
+        "Normal use:\n"
+        "  lsh-stack ota DEVICE... (or --all)\n\n"
         "The upstream Homie OTA updater is loaded from the bridge project's "
         "PlatformIO libdeps after the bridge project has been built once. "
         f"You can also pass --updater PATH or set {UPDATER_ENV}."
@@ -245,4 +237,3 @@ def main(argv: list[str] | None = None) -> int:
 
 
 raise SystemExit(main())
-"""
