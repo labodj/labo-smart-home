@@ -6,7 +6,9 @@ Physical buttons, local control and open integrations. Build your own home autom
 system with Arduino-compatible controllers and ESP32 bridges.
 
 **[Try the demo](#try-it-without-hardware) · [Build your first system](#quick-start) ·
-[Command reference](./COMMANDS.md)**
+[Develop and test](./QUALITY_GATE.md)**
+
+[Command reference](./COMMANDS.md) · [Architecture and guides](./DOCS.md)
 
 [![Inside the reference panel, with the Controllino Maxi and its ESP32 bridge](./assets/photos/current-panel-preview.jpg)](./assets/photos/current-panel-overview.jpg)
 
@@ -51,18 +53,12 @@ you.
 
 Download
 [lsh-stack.pyz](https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz)
-into an empty folder. Check `python lsh-stack.pyz new --help` for `--guided`. If the
-release predates this guide, build the matching launcher from the unpacked project ZIP
-instead. Run this in the folder containing `src/`.
-
-```bash
-python -m zipapp src -m lsh_stack_config.cli:entrypoint -o lsh-stack.pyz
-```
-
-From the folder with the launcher, start the guided setup.
+into an empty folder. Open a terminal there and run the guided setup.
 
 ```bash
 python lsh-stack.pyz new my-home --guided
+cd my-home
+python lsh-stack.pyz status
 ```
 
 For a desk exercise, accept `panel` and try the example below. For real boards, use your
@@ -82,11 +78,6 @@ Select [1]: 1
 Skip network setup for now. Review the mapping, confirm creation and choose **yes** to
 build. Downloads may take a few minutes. The launcher never flashes a board during
 setup.
-
-```bash
-cd my-home
-python lsh-stack.pyz status
-```
 
 If you skipped compilation, run `python lsh-stack.pyz setup` here. Expect a controller
 `firmware.hex` and a bridge `firmware.bin`. Open `generated/README.generated.md` for

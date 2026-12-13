@@ -73,6 +73,7 @@ def test_guided_dialog(
         "lamp",
         "R0",
         "",
+        "bad button",
         "wall_button",
         "A0",
         "4",
@@ -117,7 +118,14 @@ def test_guided_dialog(
         "broker_password_env": "LSH_OTA_PASSWORD",
     }
     assert "kitchen, hall" in (home / "README.md").read_text()
-    assert "second (A1) -> light (R0)" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "second (A1) -> light (R0)" in output
+    assert output.count("Use a-z and 0-9") == 1
+    assert output.count("Use a-z, 0-9 and _") == 1
+    assert output.count("already in use") == 2
+    assert output.count("Available pins on this controller: R1, R2") == 1
+    assert output.count("Available pins on this controller: A1, A2") == 1
+    assert "user:pass" not in output
 
 
 def test_command_reference() -> None:

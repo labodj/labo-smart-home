@@ -53,9 +53,11 @@ def _device_names() -> list[str]:
 
 
 def _network(codec: str, ask: Callable[[str], str]) -> str:
-    host = ask("MQTT broker host/IP for verification and OTA (Enter to skip): ").strip()
+    question = "MQTT broker host/IP for verification and OTA (Enter to skip): "
+    host = ask(question).strip()
     while "@" in host or "/" in host or any(c.isspace() for c in host):
-        host = ask("Use just a host or IP without credentials (Enter to skip): ").strip()
+        sys.stdout.write("Use just a host or IP without credentials.\n")
+        host = ask(question).strip()
     stack = STACK_TEMPLATE.replace('codec = "json"', f'codec = "{codec}"')
     if host:
         while True:
@@ -113,11 +115,13 @@ def _name(
     while True:
         value = ask(prompt + ": ").strip() or default
         pattern = r"[a-z][a-z0-9]{0,31}" if controller else r"[a-z][a-z0-9_]{0,31}"
-        if re.fullmatch(pattern, value) and value not in used:
+        if value in used:
+            sys.stdout.write(f"Name '{value}' is already in use. Choose another name.\n")
+        elif re.fullmatch(pattern, value):
             return value
-        sys.stdout.write(
-            "Use a unique name starting with a lowercase letter, then a-z or 0-9 (32 max).\n"
-        )
+        else:
+            allowed = "a-z and 0-9" if controller else "a-z, 0-9 and _"
+            sys.stdout.write(f"Start with a lowercase letter. Use {allowed} (32 max).\n")
 
 
 def _pin(ask: Callable[[str], str], prefix: str, used: set[str]) -> str:
@@ -126,7 +130,8 @@ def _pin(ask: Callable[[str], str], prefix: str, used: set[str]) -> str:
         if re.fullmatch(prefix + "[0-9]", value) and value not in used:
             used.add(value)
             return value
-        sys.stdout.write(f"Choose an unused {prefix} pin on this controller.\n")
+        free = [f"{prefix}{i}" for i in range(_PIN_COUNT) if f"{prefix}{i}" not in used]
+        sys.stdout.write(f"Available pins on this controller: {', '.join(free)}.\n")
 
 
 _PIN_COUNT = 10
@@ -225,14 +230,19 @@ def guided_config() -> tuple[str, str]:
     sys.stdout.write(
         "Welcome to Labo Smart Home! Enter :back to revise an answer or :quit to cancel.\n"
     )
-    history: list[str] = []
+    history: list[tuple[str, str]] = []
     index = 0
 
     def ask(prompt: str) -> str:
         nonlocal index
         if index < len(history):
             index += 1
-            return history[index - 1]
+            return history[index - 1][1]
+        # Consecutive prompts for the same field are validation retries.
+        # Only the accepted answer belongs in the replay for :back.
+        if history and history[-1][0] == prompt:
+            history.pop()
+            index -= 1
         answer = input(prompt).strip()
         if answer == ":quit":
             raise StackConfigError("Cancelled before writing files.")
@@ -240,7 +250,7 @@ def guided_config() -> tuple[str, str]:
             if history:
                 history.pop()
             raise _BackError
-        history.append(answer)
+        history.append((prompt, answer))
         index += 1
         return answer
 
