@@ -12,8 +12,8 @@ regulations for wiring. Have a qualified professional review the installation.
 
 ## Installation Pattern
 
-Each controller has one **ESP32 Bridge**. The **Controllino Maxi** reads inputs
-and switches relays locally. The Bridge shares their state over Wi-Fi.
+Each controller has one **ESP32 Bridge**. The **Controllino Maxi** reads inputs and
+switches relays locally. The Bridge shares their state over Wi-Fi.
 
 | Connection       | In this installation                                                            |
 | ---------------- | ------------------------------------------------------------------------------- |
@@ -24,8 +24,8 @@ and switches relays locally. The Bridge shares their state over Wi-Fi.
 
 ## Representative Hardware Stack
 
-The first prototypes used jumper wires between the controller and the Bridge.
-The installed units use connectors. Compare the
+The first prototypes used jumper wires between the controller and the Bridge. The
+installed units use connectors. Compare the
 [early panel](./assets/photos/early-build-panel-progress.webp),
 [cable bundle](./assets/photos/early-build-cable-bundle.webp) and
 [controller close-up](./assets/photos/early-build-controllino-closeup.webp) with the
@@ -33,17 +33,17 @@ finished installation below.
 
 ## Current Panel Snapshot
 
-The controller and Bridge share the same enclosure. Short external USB leads
-allow access to the Bridge for firmware updates without opening the panel.
-Select the photo for a closer look.
+The controller and Bridge share the same enclosure. Short external USB leads allow
+access to the Bridge for firmware updates without opening the panel. Select the photo
+for a closer look.
 
 [![Controllino Maxi and ESP32 Bridge mounted in the panel](./assets/photos/current-panel-preview.webp)](./assets/photos/current-panel-overview.webp)
 
 ## Power Topology
 
-The panel uses one DC supply and a separate regulated rail for the ESP32 board.
-The board's supply voltage and its UART logic level are different. Confirm both
-and check the UART pinout for your board variant before wiring.
+The panel uses one DC supply and a separate regulated rail for the ESP32 board. The
+board's supply voltage and its UART logic level are different. Confirm both and check
+the UART pinout for your board variant before wiring.
 
 ## Controller-to-Bridge Interface
 
