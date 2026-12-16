@@ -1,18 +1,14 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="./assets/lsh-dark.webp">
-    <img width="96" height="96" alt="" src="./assets/lsh.webp">
-  </picture><br>
-  Labo Smart Home
-</h1>
+<h1 align="center"><picture><source media="(prefers-color-scheme: dark)"
+  srcset="./assets/lsh-dark.webp"
+><img width="96" height="96" alt=""
+  src="./assets/lsh.webp"
+></picture><br>Labo Smart Home</h1>
 
 <p align="center">
-  <a href="https://github.com/labodj/labo-smart-home/releases/latest">
-    <img alt="Latest Release" src="https://img.shields.io/github/v/release/labodj/labo-smart-home">
-  </a>
-  <a href="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml">
-    <img alt="CI" src="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml/badge.svg">
-  </a>
+  <a href="https://github.com/labodj/labo-smart-home/releases/latest"><img
+    alt="Latest Release" src="https://img.shields.io/github/v/release/labodj/labo-smart-home"></a>
+  <a href="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml"><img
+    alt="CI" src="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
 Labo Smart Home (LSH) is open-source software for wired home automation. Its **Core**
@@ -128,9 +124,8 @@ to an MQTT broker, a service that passes messages between devices and apps. Homi
 describes what each device can do.
 
 <p align="center">
-  <a href="https://homieiot.github.io/">
-    <img width="147" height="45" alt="Works with MQTT Homie" src="https://homieiot.github.io/img/works-with-homie.svg">
-  </a>
+  <a href="https://homieiot.github.io/"><img
+    width="147" height="45" alt="Works with MQTT Homie" src="https://homieiot.github.io/img/works-with-homie.svg"></a>
 </p>
 
 - **Connect a controller.** [Add a Bridge](./GETTING_STARTED.md#add-a-bridge-later) to
