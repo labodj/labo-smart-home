@@ -1,44 +1,63 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+phase_start=$SECONDS
+report_phase() {
+  local elapsed=$((SECONDS - phase_start))
+  printf 'Smoke | %s | %ds\n' "$1" "$elapsed"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf -- '- %s (%ds)\n' "$1" "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+  fi
+  phase_start=$SECONDS
+}
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 archive="${1:-$repo_root/dist/lsh-stack.pyz}"
 cd "$repo_root"
 
-mkdir -p "$(dirname "$archive")"
-python - "$archive" <<'PY'
-import sys
-import zipapp
-
-zipapp.create_archive(
-    "src",
-    target=sys.argv[1],
-    main="lsh_stack_config.cli:entrypoint",
-    interpreter="/usr/bin/env python3",
-    filter=lambda path: "__pycache__" not in path.parts and path.suffix not in (".pyc", ".pyo"),
-)
-PY
+python scripts/build_launcher.py "$archive"
 chmod +x "$archive"
 
 python "$archive" --version
 python "$archive" --help
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
+# Local checkout testing is explicit. CI uses the dependencies declared by the starter.
+prepare_project() {
+  if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
+    export LSH_CORE_TOOL="$repo_root/../lsh-core/tools/generate_lsh_static_config.py"
+  elif [[ -n "${LSH_LOCAL_REPOSITORIES_ROOT:-}" ]]; then
+    python lsh-stack.pyz dev local --repositories-root "$LSH_LOCAL_REPOSITORIES_ROOT" --no-build
+  fi
+}
+
 # Run the README path using the archive built from this checkout.
 cp "$archive" "$tmpdir/lsh-stack.pyz"
 (
   cd "$tmpdir"
-  python lsh-stack.pyz new my-lsh-installation
+  python lsh-stack.pyz new my-lsh-installation --bridge
   cd my-lsh-installation
   mv ../lsh-stack.pyz ../download-moved.pyz
+  prepare_project
   python lsh-stack.pyz status
   if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
-    export LSH_CORE_TOOL="$repo_root/../lsh-core/tools/generate_lsh_static_config.py"
     python lsh-stack.pyz generate
   else
     python lsh-stack.pyz setup
     test -s core/.pio/build/core_panel/firmware.hex
-    test -s bridge/.pio/build/bridge_littlefs/firmware.bin
+    test -s bridge/.pio/build/bridge_release/firmware.bin
+    report_phase "Core and Bridge setup (pinned)"
+    # CI compares release digests. Avoid a duplicate build for identical archives.
+    if [[ "${LSH_TEST_STABLE:-false}" == true ]]; then
+      printf '%s\n' '[env]' 'platform = https://github.com/pioarduino/platform-espressif32/releases/download/stable/platform-espressif32.zip' > bridge/platformio.local-stable.ini
+      # Never replace the pinned platform, tools or binary during a compatibility check.
+      PLATFORMIO_CORE_DIR="${LSH_STABLE_CORE_DIR:-$tmpdir/pio-stable}" \
+        PLATFORMIO_BUILD_DIR="$tmpdir/build-stable" \
+        platformio run -d bridge -e bridge_release
+      test -s "$tmpdir/build-stable/bridge_release/firmware.bin"
+      rm bridge/platformio.local-stable.ini
+      report_phase "Bridge on stable"
+    fi
     python - <<'PYMETA'
 import json
 import os
@@ -47,7 +66,7 @@ from pathlib import Path
 # Report the archives actually selected by PlatformIO. A library version alone
 # cannot distinguish different revisions of the same upstream client.
 lines = []
-for env in ("core/.pio/libdeps/core_panel", "bridge/.pio/libdeps/bridge_littlefs"):
+for env in ("core/.pio/libdeps/core_panel", "bridge/.pio/libdeps/bridge_release"):
     for path in sorted(Path(env).glob("*/.piopm")):
         pkg = json.loads(path.read_text(encoding="utf-8"))
         if pkg["name"] in {"lsh-core", "lsh-bridge", "homie-v5", "espMqttClient"}:
@@ -61,37 +80,21 @@ if os.environ.get("GITHUB_STEP_SUMMARY"):
 PYMETA
   fi
   python lsh-stack.pyz explain panel
-  python - <<'PY'
-import json
-import shlex
-import subprocess
-from pathlib import Path
-
-# Exercise the exact USB commands printed for a starter with no configured ports.
-guide = Path("generated/README.generated.md").read_text()
-commands = [shlex.split(line) for line in guide.splitlines() if " upload panel --port PORT" in line]
-assert len(commands) == 2, commands
-for args, target in zip(commands, ("core", "bridge"), strict=True):
-    assert args[-5:] == [target, "upload", "panel", "--port", "PORT"], args
-    args.insert(args.index("upload"), "--dry-run")
-    subprocess.run(args, check=True)
-
-export = json.loads(Path("generated/lsh-stack-config.json").read_text())
-topics = export["coordinator"]["subscriptions"]
-assert {"homie/5/panel/$state", "LSH/panel/bridge", "LSH/panel/conf", "LSH/panel/state"} <= topics.keys()
-PY
-
-  # Reuse the starter's generator for the multi-controller lab. No extra builds.
-  if [[ "${LSH_DOCS_ONLY:-false}" != true ]]; then
+  python lsh-stack.pyz core upload panel --port PORT --dry-run
+  python lsh-stack.pyz bridge upload panel --port PORT --dry-run
+  test -s generated/node-red-flow.json
+  test -s generated/lsh-stack-config.json
+  if [[ "${LSH_DOCS_ONLY:-false}" != true && -z "${LSH_LOCAL_REPOSITORIES_ROOT:-}" ]]; then
     export LSH_CORE_TOOL="$PWD/core/.pio/libdeps/core_panel/lsh-core/tools/generate_lsh_static_config.py"
   fi
   printf '%s\n' \
     y panel y hall n \
     light R0 y desk R1 n lamp R0 n \
     wall_button A0 1 y reading A1 2 n entrance A0 1 n \
-    y localhost 1883 '' y n |
-    python lsh-stack.pyz new "$tmpdir/guided" --guided
+    y esp32dev 16,17 localhost 1883 '' y n |
+    python lsh-stack.pyz new "$tmpdir/guided"
   cd "$tmpdir/guided"
+  prepare_project
   python lsh-stack.pyz generate
   python lsh-stack.pyz check
   python lsh-stack.pyz commands
@@ -106,42 +109,67 @@ actors = [{ device = "panel", actuators = ["light"] }]
 RULE
   python lsh-stack.pyz generate
   python lsh-stack.pyz doctor
+  report_phase "Archive, starter and guided network flow"
+)
+phase_start=$SECONDS
+
+python "$archive" new "$tmpdir/core-only" --core
+(
+  cd "$tmpdir/core-only"
+  prepare_project
+  python lsh-stack.pyz core list
+  if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
+    python lsh-stack.pyz generate
+  else
+    python lsh-stack.pyz setup
+    test -s .pio/build/core_panel/firmware.hex
+  fi
+  python lsh-stack.pyz check --generated
+  python lsh-stack.pyz doctor --strict
+  python lsh-stack.pyz status
+  test ! -e lsh_stack.toml
+  test ! -e bridge
+  test ! -e generated/lsh-stack-config.json
 )
 
-printf 'y\nsalotto,cucina\njson\n\n' | python "$archive" new "$tmpdir/installation" --interactive
-grep -F "lsh-stack.pyz setup" "$tmpdir/installation/README.md"
-if python "$archive" new "$tmpdir/legacy.toml"; then
-  echo "legacy single-file new target unexpectedly succeeded"
-  exit 1
-fi
-# Use the copied launcher: moving/deleting the downloaded archive must not break setup.
-launcher="$tmpdir/installation/lsh-stack.pyz"
-if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
-  export LSH_CORE_TOOL="$repo_root/../lsh-core/tools/generate_lsh_static_config.py"
-  python "$launcher" generate --config "$tmpdir/installation/lsh_stack.toml"
-else
-  python "$launcher" setup --config "$tmpdir/installation/lsh_stack.toml"
-  test -s "$tmpdir/installation/core/.pio/build/core_salotto/firmware.hex"
-  test -s "$tmpdir/installation/core/.pio/build/core_cucina/firmware.hex"
-  test -s "$tmpdir/installation/bridge/.pio/build/bridge_littlefs/firmware.bin"
-fi
-test -s "$tmpdir/installation/generated/node-red-flow.json"
-python "$launcher" check --config "$tmpdir/installation/lsh_stack.toml"
-python "$launcher" doctor --strict --config "$tmpdir/installation/lsh_stack.toml"
-if [[ "${LSH_DOCS_ONLY:-false}" != true ]]; then
-  # The IDE/default CLI build must follow renamed devices too, not the bootstrap panel.
-  # PlatformIO may clean other build artifacts after the first generated headers appear.
-  platformio run -d "$tmpdir/installation/core"
-  test -s "$tmpdir/installation/core/.pio/build/core_salotto/firmware.hex"
-fi
+report_phase "Standalone Core"
+
+# Accept the default (no Bridge) in the main wizard. Both renamed boards must
+# compile from the copied launcher before promoting this exact project in place.
+printf '%s\n' \
+  y kitchen y hall n \
+  light R0 n lamp R1 n \
+  wall A0 1 n entrance A0 1 n \
+  '' y n |
+  python "$archive" new "$tmpdir/local-guided"
 (
-  cd "$tmpdir/installation/core"
-  python ../lsh-stack.pyz status
-  python ../lsh-stack.pyz core build --all --debug --dry-run
-  python ../lsh-stack.pyz bridge build --debug --dry-run
+  cd "$tmpdir/local-guided"
+  prepare_project
+  if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
+    python lsh-stack.pyz generate
+  else
+    python lsh-stack.pyz setup
+    test -s .pio/build/core_kitchen/firmware.hex
+    test -s .pio/build/core_hall/firmware.hex
+    # The IDE default must follow a renamed controller, too.
+    platformio run
+    test -s .pio/build/core_kitchen/firmware.hex
+  fi
+  test ! -e lsh_stack.toml
+  test ! -e bridge
+  python lsh-stack.pyz check --generated
+  cp lsh_devices.lock.toml "$tmpdir/locked-ids"
+  python lsh-stack.pyz bridge add kitchen --dry-run
+  test ! -e lsh_stack.toml
+  python lsh-stack.pyz bridge add kitchen
+  prepare_project
+  python lsh-stack.pyz generate
+  python lsh-stack.pyz check --generated
+  python lsh-stack.pyz bridge add hall
+  python lsh-stack.pyz bridge add hall
+  python lsh-stack.pyz generate
+  python lsh-stack.pyz doctor --strict
+  python lsh-stack.pyz templates check
+  cmp "$tmpdir/locked-ids" lsh_devices.lock.toml
 )
-python "$launcher" templates check --config "$tmpdir/installation/lsh_stack.toml"
-python "$archive" new-core "$tmpdir/core-only"
-test -s "$tmpdir/core-only/lsh_devices.toml"
-test -s "$tmpdir/core-only/platformio.ini"
-grep -F "platformio run -e core_panel" "$tmpdir/core-only/README.md"
+report_phase "Guided standalone, mixed installation and expansion"

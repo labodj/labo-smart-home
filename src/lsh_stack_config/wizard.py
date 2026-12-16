@@ -4,61 +4,91 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Callable
 
+from .cli_runtime import platformio_invocation
+from .controller_contract import HOMIE_DEVICE_ID
 from .errors import StackConfigError
-from .scaffold_templates import DEVICES_TEMPLATE, STACK_TEMPLATE
+from .parser import BOARD_ID, MAX_SERIAL_PIN, valid_broker_host
+from .render_common import slug
+from .scaffold_templates import DEVICES_HEADER, stack_template
 
 MAX_PORT = 65535
+_SEARCH_LIMIT = 10
 
 
-def interactive_config() -> tuple[str, str]:
-    """Collect only supported hardware, controller names and non-secret MQTT settings."""
-    sys.stdout.write("Supported stack: Controllino Maxi controllers + ESP32 DevKit bridges.\n")
-    if input("Use this hardware? [Y/n]: ").strip().lower() not in ("", "y", "yes"):
-        raise StackConfigError("other hardware needs a manually configured PlatformIO project")
-    names = _device_names()
-    while True:
-        codec = input("MQTT payload codec [json/msgpack, default json]: ").strip() or "json"
-        if codec in ("json", "msgpack"):
-            break
-        sys.stdout.write("Choose json or msgpack.\n")
-    stack = _network(codec, input)
-    devices = DEVICES_TEMPLATE.split("[devices.panel]", 1)[0]
-    devices += "# Add your real actuator/button pins before flashing; no wiring is assumed.\n"
-    for name in names:
-        devices += f'\n[devices.{name}]\nname = "{name}"\n'
-    sys.stdout.write(
-        "No passwords saved and no I/O wiring assumed. Configure actual pins before flashing.\n"
-    )
-    return stack, devices
-
-
-def _device_names() -> list[str]:
-    while True:
-        names = [
-            value.strip()
-            for value in (
-                input("Device names, comma-separated [panel]: ").strip() or "panel"
-            ).split(",")
-        ]
-        if len(set(names)) == len(names) and all(
-            re.fullmatch(r"[a-z][a-z0-9]{0,31}", n) for n in names
-        ):
-            return names
+def _search_boards(query: str) -> None:
+    """Search the installed PlatformIO catalog only when the user asks."""
+    command = platformio_invocation()
+    if not command:
+        sys.stdout.write("Install PlatformIO to search, or type the board ID directly.\n")
+        return
+    try:
+        result = subprocess.run(  # noqa: S603 - fixed arguments, no user input
+            [*command, "boards", "--installed", "--json-output"],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        boards = json.loads(result.stdout)
+        if not isinstance(boards, list):
+            boards = []
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.stdout.write("Could not read the installed board catalog. Type the board ID.\n")
+        return
+    matches = [
+        f"{board['id']}  {board['name']}"
+        for board in boards
+        if isinstance(board, dict)
+        and board.get("id")
+        and board.get("name")
+        and board.get("platform") == "espressif32"
+        and isinstance(board.get("frameworks"), list)
+        and "arduino" in board["frameworks"]
+        and query.casefold() in f"{board['id']} {board['name']} {board.get('mcu', '')}".casefold()
+    ]
+    if not matches:
+        sys.stdout.write("No installed match. You can still enter an ID from pioarduino.\n")
+        return
+    sys.stdout.write("\n".join(matches[:_SEARCH_LIMIT]) + "\n")
+    if len(matches) > _SEARCH_LIMIT:
         sys.stdout.write(
-            "Use distinct names: a lowercase letter followed by lowercase letters/digits, max 32.\n"
+            f"{len(matches)} matches. Narrow the search with ? and part of the name.\n"
         )
 
 
-def _network(codec: str, ask: Callable[[str], str]) -> str:
+def _board(ask: Callable[[str], str]) -> tuple[str, int, int]:
+    while True:
+        board = ask("Bridge board ID [esp32dev] or ? to search (e.g. ?c3): ").strip() or "esp32dev"
+        if board.startswith("?"):
+            _search_boards(board[1:].strip())
+        elif BOARD_ID.fullmatch(board):
+            break
+        else:
+            sys.stdout.write("Enter the PlatformIO board ID, for example esp32dev.\n")
+
+    example = "16,17" if board == "esp32dev" else ""
+    prompt = "Pins wired on the Bridge in RX,TX order" + (f" [{example}]" if example else "")
+    while True:
+        answer = ask(prompt + ": ").strip() or example
+        match = re.fullmatch(r"([0-9]{1,3})[ ,]+([0-9]{1,3})", answer)
+        if match:
+            rx, tx = map(int, match.groups())
+            if rx != tx and max(rx, tx) <= MAX_SERIAL_PIN:
+                sys.stdout.write(f"Bridge {board} | RX {rx}, TX {tx}. Check the board pinout.\n")
+                return board, rx, tx
+        sys.stdout.write("Enter two distinct pin numbers separated by a comma. Check the wiring.\n")
+
+
+def _network(ask: Callable[[str], str], selected: list[str]) -> str:
+    stack = stack_template(selected, hardware=_board(ask))
     question = "MQTT broker host/IP for verification and OTA (Enter to skip): "
     host = ask(question).strip()
-    while "@" in host or "/" in host or any(c.isspace() for c in host):
-        sys.stdout.write("Use just a host or IP without credentials.\n")
+    while host and not valid_broker_host(host):
+        sys.stdout.write("Enter only a host or IP, e.g. mqtt.local or ::1. Port comes next.\n")
         host = ask(question).strip()
-    stack = STACK_TEMPLATE.replace('codec = "json"', f'codec = "{codec}"')
     if host:
         while True:
             port = ask("MQTT port [1883]: ").strip() or "1883"
@@ -71,14 +101,12 @@ def _network(codec: str, ask: Callable[[str], str]) -> str:
                 break
             sys.stdout.write("Enter a port from 1 to 65535.\n")
         username = ask("MQTT username (blank: anonymous): ").strip()
-        stack += "\n[deploy.bridge.ota]\n"
-        stack += (
-            f"broker_host = {json.dumps(host, ensure_ascii=False)}\nbroker_port = {int(port)}\n"
-        )
+        stack += "\n[broker]\n"
+        stack += f"host = {json.dumps(host, ensure_ascii=False)}\nport = {int(port)}\n"
         if username:
             # TOML accepts Unicode scalars, not JSON's surrogate-pair escapes.
-            stack += f"broker_username = {json.dumps(username, ensure_ascii=False)}\n"
-            stack += 'broker_password_env = "LSH_OTA_PASSWORD"\n'
+            stack += f"username = {json.dumps(username, ensure_ascii=False)}\n"
+            stack += 'password_env = "LSH_OTA_PASSWORD"\n'
     return stack
 
 
@@ -114,23 +142,50 @@ def _name(
     prompt = f"{kind} name" + (f" [{default}]" if default else "")
     while True:
         value = ask(prompt + ": ").strip() or default
-        pattern = r"[a-z][a-z0-9]{0,31}" if controller else r"[a-z][a-z0-9_]{0,31}"
+        pattern = r"[a-z][a-z0-9_-]*" if controller else r"[a-z][a-z0-9_]{0,31}"
         if value in used:
             sys.stdout.write(f"Name '{value}' is already in use. Choose another name.\n")
+        elif controller and _profile_collision(value, used):
+            sys.stdout.write("Overlapping PlatformIO profiles. Choose another controller key.\n")
         elif re.fullmatch(pattern, value):
             return value
         else:
-            allowed = "a-z and 0-9" if controller else "a-z, 0-9 and _"
-            sys.stdout.write(f"Start with a lowercase letter. Use {allowed} (32 max).\n")
+            allowed = "a-z, 0-9, _ and -" if controller else "a-z, 0-9 and _ (32 max)"
+            sys.stdout.write(f"Start with a lowercase letter. Use {allowed}.\n")
+
+
+def _profile_collision(value: str, used: set[str]) -> bool:
+    # The default and debug profiles share one PlatformIO namespace.
+    candidate = slug(value)
+    return any(
+        candidate in {slug(name), slug(name) + "_debug"} or slug(name) == candidate + "_debug"
+        for name in used
+    )
+
+
+def _public_names(ask: Callable[[str], str], names: list[str]) -> dict[str, str]:
+    """Only ask for a separate on-wire name if the local key cannot be a Homie ID."""
+    result = {key: key for key in names if HOMIE_DEVICE_ID.fullmatch(key)}
+    for key in names:
+        if key in result:
+            continue
+        while True:
+            name = ask(f"Homie device ID for {key} (1-32 lowercase letters, digits or -): ").strip()
+            if HOMIE_DEVICE_ID.fullmatch(name) and name not in result.values():
+                result[key] = name
+                break
+            sys.stdout.write("Choose a valid, distinct Homie device ID.\n")
+    return result
 
 
 def _pin(ask: Callable[[str], str], prefix: str, used: set[str]) -> str:
+    free = [f"{prefix}{i}" for i in range(_PIN_COUNT) if f"{prefix}{i}" not in used]
     while True:
-        value = ask(f"Pin ({prefix}0 to {prefix}9): ").strip().upper()
+        prompt = f"Pin ({prefix}0 to {prefix}9) [{free[0]}]: "
+        value = ask(prompt).strip().upper() or free[0]
         if re.fullmatch(prefix + "[0-9]", value) and value not in used:
             used.add(value)
             return value
-        free = [f"{prefix}{i}" for i in range(_PIN_COUNT) if f"{prefix}{i}" not in used]
         sys.stdout.write(f"Available pins on this controller: {', '.join(free)}.\n")
 
 
@@ -147,7 +202,9 @@ def _buttons(
         menu = "  ".join(f"{i}. {key} ({relays[key]})" for i, key in enumerate(options, 1))
         pins: set[str] = set()
         while True:
-            button = _name(ask, f"[4/6] {name} — button", set(relays) | set(inputs))
+            used = set(relays) | set(inputs)
+            default = "wall_button" if not inputs and "wall_button" not in used else ""
+            button = _name(ask, f"[4/6] {name} | button", used, default)
             pin = _pin(ask, "A", pins)
             while True:
                 choice = (
@@ -168,17 +225,34 @@ def _relays(ask: Callable[[str], str], names: list[str]) -> dict[str, dict[str, 
         pins: set[str] = set()
         relays = outputs[name] = {}
         while True:
-            output = _name(ask, f"[3/6] {name} — relay", set(relays))
+            output = _name(ask, f"[3/6] {name} | relay", set(relays), "" if relays else "light")
             relays[output] = _pin(ask, "R", pins)
             if len(relays) == _PIN_COUNT or not _yes(ask, "Add another relay?"):
                 break
     return outputs
 
 
-def _collect(ask: Callable[[str], str]) -> tuple[str, str]:
-    if not _yes(
-        ask, "[1/6] Hardware — Controllino Maxi and ESP32 DevKit. Use this pair?", default=True
-    ):
+def _bridge_selection(ask: Callable[[str], str], names: list[str]) -> list[str]:
+    prompt = "[6/6] Add an ESP32 Bridge for MQTT?"
+    if len(names) == 1:
+        return names if _yes(ask, prompt) else []
+    numbered = {str(i): key for i, key in enumerate(names, 1)}
+    sys.stdout.write(", ".join(f"{i} = {key}" for i, key in numbered.items()) + "\n")
+    while True:
+        answer = ask(prompt + " [y = all, N = none, or names/numbers separated by commas]: ")
+        answer = answer.strip().lower()
+        if answer in {"y", "yes"}:
+            return names
+        if answer in {"", "n", "no"}:
+            return []
+        keys = [numbered.get(item, item) for item in map(str.strip, answer.split(","))]
+        if len(set(keys)) == len(keys) and set(keys) <= set(names):
+            return keys
+        sys.stdout.write(f"Choose from {', '.join(names)}. Enter y for all or n for none.\n")
+
+
+def _collect(ask: Callable[[str], str]) -> tuple[str | None, str]:
+    if not _yes(ask, "[1/6] Controller | use a Controllino Maxi?", default=True):
         raise StackConfigError(
             "Other boards need custom PlatformIO settings. See HARDWARE_OVERVIEW.md."
         )
@@ -192,32 +266,36 @@ def _collect(ask: Callable[[str], str]) -> tuple[str, str]:
 
     outputs = _relays(ask, names)
     buttons = _buttons(ask, outputs)
-    stack = STACK_TEMPLATE
-    if _yes(ask, "[5/6] Configure MQTT for verification and future OTA updates?"):
-        stack = _network("json", ask)
-    sys.stdout.write(
-        "[6/6] Review — MQTT uses JSON. Set up Wi-Fi and MQTT on each ESP32 separately.\n"
-    )
-    network = stack.partition("\n[deploy.bridge.ota]\n")[2]
-    sys.stdout.write(network or "MQTT verification and OTA skipped.\n")
+    sys.stdout.write("[5/6] Review local actions\n")
     for name in names:
         sys.stdout.write(
             f"{name} relays: " + ", ".join(f"{k} ({v})" for k, v in outputs[name].items()) + "\n"
         )
         for button, (pin, relay) in buttons[name].items():
             sys.stdout.write(f"  {button} ({pin}) -> {relay} ({outputs[name][relay]})\n")
+    stack = None
+    public_names: dict[str, str] = {}
+    if selected := _bridge_selection(ask, names):
+        public_names = _public_names(ask, selected)
+        stack = _network(ask, selected if selected != names else [])
+        sys.stdout.write("Provision Wi-Fi and MQTT on each ESP32 separately.\n")
+        sys.stdout.write(stack.partition("\n[broker]\n")[2] or "Verification and OTA skipped.\n")
+    else:
+        sys.stdout.write("Local Core only. You can add a Bridge later.\n")
     if not _yes(ask, "Create this installation?", default=True):
         raise StackConfigError("Cancelled before writing files.")
-    return stack, _devices_toml(outputs, buttons)
+    return stack, _devices_toml(outputs, buttons, public_names)
 
 
 def _devices_toml(
-    outputs: dict[str, dict[str, str]], buttons: dict[str, dict[str, tuple[str, str]]]
+    outputs: dict[str, dict[str, str]],
+    buttons: dict[str, dict[str, tuple[str, str]]],
+    public_names: dict[str, str],
 ) -> str:
     # Let the core allocate and lock public IDs on the first build.
-    lines = [DEVICES_TEMPLATE.split("[devices.panel]", 1)[0].rstrip()]
+    lines = [DEVICES_HEADER.rstrip()]
     for name, relays in outputs.items():
-        lines.append(f'[devices.{name}]\nname = "{name}"')
+        lines.append(f'[devices.{name}]\nname = "{public_names.get(name, name)}"')
         for relay, pin in relays.items():
             lines.append(f'[devices.{name}.actuators.{relay}]\npin = "{pin}"')
         for button, (pin, target) in buttons[name].items():
@@ -225,10 +303,11 @@ def _devices_toml(
     return "\n\n".join(lines) + "\n"
 
 
-def guided_config() -> tuple[str, str]:
+def guided_config() -> tuple[str | None, str]:
     """Replay earlier answers on Back so dependent choices are rebuilt consistently."""
     sys.stdout.write(
-        "Welcome to Labo Smart Home! Enter :back to revise an answer or :quit to cancel.\n"
+        "Welcome to Labo Smart Home! Press Enter for the value in brackets.\n"
+        "Check the example pins against your board. Use :back to revise or :quit to cancel.\n"
     )
     history: list[tuple[str, str]] = []
     index = 0

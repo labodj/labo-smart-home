@@ -3,32 +3,23 @@
 [Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
 [Examples](./examples/README.md) · [All guides](./DOCS.md)
 
-This page answers the common "should I use this?" and "how should I approach it?"
-questions that come up when evaluating LSH.
-
-For the full documentation map, use [DOCS.md](./DOCS.md).
-
 ## What is LSH in one sentence?
 
-LSH is a wired, local-first home automation stack that keeps physical control responsive
-and deterministic while exposing controller state and commands cleanly over MQTT/Homie
-and Node-RED orchestration.
+LSH lets a wired controller run local automations and optionally share state and
+commands over MQTT.
 
 ## Do I need every public repository?
 
-No. The repositories are split by responsibility:
+The [guided launcher](./README.md#quick-start) builds a complete local automation with
+`lsh-core`. It installs the required libraries for you. The controller handles buttons,
+relays, indicators and timers even if you never install a Bridge.
 
-- `lsh-core` is the controller-side runtime.
-- `lsh-bridge` exposes that runtime over MQTT and Homie.
-- `labo-smart-home-coordinator` adds central orchestration, startup recovery, and
-  distributed click logic as a standalone CLI/library package.
-- `node-red-contrib-lsh-logic` wraps that coordinator for Node-RED users.
-- `lsh-protocol` keeps the shared payload contract aligned across the stack.
-
-If you only want to inspect or reuse one layer, start there. For a working deployment,
-you usually combine the controller, bridge, and one orchestration surface. The protocol
-repository is the shared source of truth behind the generated contract; most adopters
-read it when they need exact wire details rather than editing it on day one.
+- To use MQTT or Homie, [add an ESP32 Bridge](./GETTING_STARTED.md#add-a-bridge-later)
+  and connect it to a broker.
+- To coordinate multiple controllers, choose the Coordinator or LSH Logic in Node-RED.
+- To implement a new protocol peer, consult
+  [lsh-protocol](https://github.com/labodj/lsh-protocol). Its generated definitions
+  already ship with the relevant components.
 
 If you also want Home Assistant MQTT discovery, that sits outside LSH. Use
 [`homie-home-assistant-discovery`](https://github.com/labodj/homie-home-assistant-discovery)
@@ -38,28 +29,25 @@ when you want the same Homie-to-Home-Assistant mapping inside Node-RED.
 
 ## Why is LSH split across several repositories?
 
-Because each layer has a different job, different constraints, and a different audience.
+The Core owns wiring, IDs and local actions. The Bridge handles the serial link and
+MQTT. A separate service can coordinate actions across controllers. Each part can be
+tested and updated independently.
 
-The split makes the system easier to understand and adopt:
+## Will I always need the launcher?
 
-- controller runtime stays focused on deterministic field behavior
-- bridge runtime stays focused on serial, MQTT, and Homie
-- orchestration stays focused on policy and distributed logic
-- protocol ownership stays explicit instead of being duplicated by hand
-
-That separation keeps each repository easier to understand, test, and adopt in stages.
+The launcher writes ordinary files. For an existing button and relay,
+[change the target](./GETTING_STARTED.md#change-a-switch) and build the controller
+directly in PlatformIO. A hand-maintained project can start from the
+[Core](https://github.com/labodj/lsh-core/tree/main/examples/one-button) or
+[Bridge](https://github.com/labodj/lsh-bridge/tree/main/examples/basic-homie-bridge)
+example. With a launcher-managed deployment, use `setup` to refresh profiles after
+changing controller lists or shared network settings.
 
 ## Do I need Node-RED?
 
-Not for the lowest layer.
-
-`lsh-core` plus `lsh-bridge` already gives you a controller + MQTT path. You add
-orchestration when you want the public distributed runtime model:
-
-- startup recovery
-- distributed network clicks
-- device registry state
-- central watchdog behavior
+No. Local automation runs on the Core. With a Bridge you can already read state and
+publish MQTT commands. Add orchestration for distributed clicks, startup recovery or
+central monitoring.
 
 Use
 [`labo-smart-home-coordinator`](https://github.com/labodj/labo-smart-home-coordinator)
@@ -69,53 +57,27 @@ when you want the same runtime inside Node-RED.
 
 ## Do I need Home Assistant?
 
-No.
-
-Home Assistant is an optional consumer of the MQTT/Homie side of the stack. The core
-runtime path is controller, bridge, broker, and orchestration.
-
-Home Assistant entity discovery is not part of LSH itself. If you want it, attach one of
-the generic Homie discovery projects to the Homie topics published by `lsh-bridge`.
+No. If you use it, a discovery service can create entities from the Homie topics
+published by your Bridge. Discovery works independently of the Coordinator.
 
 ## Can I adopt LSH incrementally?
 
-Yes, and it is usually a low-risk way to avoid confusion.
-
-A practical adoption order is:
-
-1. controller and bridge first
-2. MQTT visibility second
-3. coordinator or Node-RED orchestration third
-4. optional external Homie-to-Home-Assistant discovery last, if you need Home Assistant
-   entities
-
-That order keeps each layer testable before you add another one on top.
+1. [Build a local Core](./GETTING_STARTED.md#build-your-first-project) and try pressing
+   a button. Stop here if local control covers your needs.
+2. Add a Bridge when you want MQTT. Verify one controller before adding more.
+3. Choose
+   [one orchestration runtime](./GETTING_STARTED.md#choose-one-orchestration-runtime) if
+   a button should control a different room.
+4. For Home Assistant,
+   [add discovery](./examples/README.md#see-your-lights-in-home-assistant) once the
+   Bridge publishes Homie descriptions.
 
 ## What if I am not an embedded developer?
 
-You do not need to start by reading firmware internals.
-
-The smoothest path is:
-
-1. [README.md](./README.md)
-2. [REFERENCE_STACK.md](./REFERENCE_STACK.md)
-3. this FAQ
-4. [GETTING_STARTED.md](./GETTING_STARTED.md)
-
-Then dive only into the repository that matches your immediate goal:
-
-- `lsh-core` for controller firmware
-- `lsh-bridge` for ESP32 bridge integration
-- `labo-smart-home-coordinator` for headless orchestration
-- `node-red-contrib-lsh-logic` for Node-RED orchestration
-- `lsh-protocol` for exact contract details
-- external Homie discovery projects for optional Home Assistant MQTT discovery
-
-For the controller side, current `lsh-core` profiles are configured from TOML. You
-describe relays, buttons, indicators, IDs, pins, and click behavior in
-`lsh_devices.toml`; the generator emits the C++ profile. You still need to understand
-your hardware and build environment, but you should not need to write device topology
-code by hand for a typical controller.
+Run `python lsh-stack.pyz new my-home`. The wizard asks which pins you use and which
+relay each button toggles. Check those assignments against the board. The Core generator
+turns `lsh_devices.toml` into a C++ profile. Keep the generated `lsh_devices.lock.toml`
+to preserve the assigned IDs as the project grows.
 
 ## What still works when Wi-Fi, MQTT, or Node-RED is down?
 
@@ -153,18 +115,17 @@ The higher layers are less tied to that choice:
 - `labo-smart-home-coordinator` and `node-red-contrib-lsh-logic` depend on the public
   MQTT/payload contract, not on Controllino itself
 
+## Which ESP32 boards can I try?
+
+Use [the PlatformIO ID and two UART pins](./STACK_CONFIG.md#choose-an-esp32) for a Wi-Fi
+board supported by the Arduino platform. The wizard can search locally installed boards.
+Check the wiring on the actual module.
+
 ## Should I start with JSON or MsgPack?
 
-For the first evaluation, keep the public examples as close to stock as possible.
-
-That usually means:
-
-- keep the bundled serial codec choice unchanged
-- prefer readable MQTT payloads first
-- only add MQTT MsgPack after the end-to-end path is already healthy
-
-The important rule is not "JSON good, MsgPack bad" or the reverse. What matters is that
-both sides of each hop agree on the active codec.
+The local example already selects the serial codec. When adding a Bridge, start with
+JSON over MQTT so you can read the messages. You can later select MsgPack for smaller
+MQTT payloads. Both ends of each link must agree on that link's codec.
 
 ## Can I rename topics?
 
@@ -194,20 +155,13 @@ customize names, topology, and distributed logic in small steps.
 
 ## What is a practical way to evaluate LSH?
 
-Start with the [build without hardware](./README.md#quick-start) (internet is needed for
-package downloads). You can inspect `core/lsh_devices.toml` and the generated deployment
-guide before deciding which hardware to connect.
+Follow the [quick start](./README.md#quick-start) with the default Bridge answer. You
+can compile the Core and inspect the local actions with
+`python lsh-stack.pyz explain panel` without connecting hardware. Substitute the
+controller key you chose. Initial package downloads need internet access.
 
-Use this order:
-
-1. Read [README.md](./README.md).
-2. Read [REFERENCE_STACK.md](./REFERENCE_STACK.md).
-3. Read [GETTING_STARTED.md](./GETTING_STARTED.md).
-4. Open the public examples in `lsh-core`, `lsh-bridge`, `labo-smart-home-coordinator`,
-   and `node-red-contrib-lsh-logic`.
-
-That path quickly shows whether the stack fits your hardware, automation style, and
-tooling preferences.
+To try distributed logic without a broker, run the
+[Coordinator demo](./README.md#try-it-without-hardware).
 
 ## Where should I look if something does not work?
 

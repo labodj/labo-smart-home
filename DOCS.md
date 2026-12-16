@@ -1,29 +1,21 @@
 # LSH Documentation Map
 
 [Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
-[Examples](./examples/README.md) · [All guides](./DOCS.md)
-
-This page helps you decide where to go next in the Labo Smart Home documentation.
-
-Use it when you know what you want to do, but not which file or component repository to
-open first. The individual pages stay focused; this page keeps the navigation in one
-place.
+[Examples](./examples/README.md) · [Troubleshooting](./TROUBLESHOOTING.md)
 
 ## Start Here
 
-- [Try the demo without hardware](./README.md#try-it-without-hardware).
-- [Build up from one button to two rooms](./examples/README.md).
-- [Find a command](./COMMANDS.md) or run `python lsh-stack.pyz status` in your
-  installation folder.
-- **Deciding whether LSH fits your project**: read [FAQ.md](./FAQ.md).
-- **Understanding the runtime model**: open [REFERENCE_STACK.md](./REFERENCE_STACK.md).
-- **Ready to run a first lab**: follow [GETTING_STARTED.md](./GETTING_STARTED.md).
-- **Generating a finished deployment config**: use [STACK_CONFIG.md](./STACK_CONFIG.md).
-- **Maintaining the stack generator**: read
-  [GENERATOR_ARCHITECTURE.md](./GENERATOR_ARCHITECTURE.md).
-- **Debugging live behavior**: use [TROUBLESHOOTING.md](./TROUBLESHOOTING.md).
-- **Planning the hardware layer**: read [HARDWARE_OVERVIEW.md](./HARDWARE_OVERVIEW.md).
-- **Unfamiliar terms**: skim [GLOSSARY.md](./GLOSSARY.md).
+- [Build a local Core](./GETTING_STARTED.md#build-your-first-project) or
+  [change one switch in an existing project](./GETTING_STARTED.md#change-a-switch).
+- [Add I/O](./examples/README.md#one-room),
+  [add a second controller](./examples/README.md#two-rooms) or
+  [connect selected controllers](./STACK_CONFIG.md#choose-which-controllers-connect).
+- [Try the Coordinator without hardware](./README.md#try-it-without-hardware) or
+  [choose a runtime for distributed actions](./GETTING_STARTED.md#choose-one-orchestration-runtime).
+- [Find which repository to edit](./GENERATOR_ARCHITECTURE.md#where-a-change-belongs)
+  and [run its checks](./QUALITY_GATE.md).
+- [Check whether LSH fits your hardware](./FAQ.md) and review the
+  [reference installation](./REFERENCE_STACK.md).
 
 ## Public Repositories
 
@@ -56,7 +48,8 @@ available only for historical-release compatibility.
 
 1. [Compile a starter without hardware](./README.md#quick-start).
 2. [Match the wiring and observe one live controller](./GETTING_STARTED.md#match-the-example-to-your-wiring).
-3. [Choose the headless coordinator or Node-RED](./GETTING_STARTED.md#choose-one-orchestration-runtime).
+3. Stop after the local test, or
+   [add MQTT and Homie](./GETTING_STARTED.md#add-a-bridge-later).
 4. [Trace an unexpected result](./TROUBLESHOOTING.md#first-60-second-triage).
 
 ## Detailed References

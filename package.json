@@ -3,14 +3,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "format": "prettier --write . && uv run ruff format lsh-stack.py src tests",
+    "format": "prettier --write . && uv run ruff format lsh-stack.py src scripts tests",
     "format:check": "prettier --check .",
     "lint:md": "markdownlint-cli2",
     "lint:md:fix": "markdownlint-cli2 --fix",
-    "format:py:check": "uv run ruff format --check lsh-stack.py src tests",
-    "lint:py": "uv run ruff check lsh-stack.py src tests",
-    "lint:py:fix": "uv run ruff check --fix lsh-stack.py src tests",
-    "typecheck": "uv run mypy src/lsh_stack_config",
+    "format:py:check": "uv run ruff format --check lsh-stack.py src scripts tests",
+    "lint:py": "uv run ruff check lsh-stack.py src scripts tests",
+    "lint:py:fix": "uv run ruff check --fix lsh-stack.py src scripts tests",
+    "typecheck": "uv run mypy src/lsh_stack_config scripts",
     "test:py": "uv run pytest",
     "smoke:firmware": "./scripts/build_and_smoke_zipapp.sh",
     "check:py": "npm run format:py:check && npm run lint:py && npm run typecheck && npm run test:py",
@@ -30,8 +30,8 @@
     }
   },
   "devDependencies": {
-    "labo-smart-home-coordinator": "^1.2.8",
+    "labo-smart-home-coordinator": "^2.0.0",
     "markdownlint-cli2": "^0.24.0",
-    "prettier": "^3.9.10"
+    "prettier": "^3.10.3"
   }
 }

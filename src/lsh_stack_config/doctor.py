@@ -13,8 +13,9 @@ from .platformio_utils import (
     load_platformio_config,
     option_values,
     path_for_platformio,
+    read_platformio_config,
+    section_refs,
 )
-from .scaffold_templates import TEMPLATE_VERSION
 
 
 def doctor_fix(message: str, config_path: Path) -> str:
@@ -32,39 +33,69 @@ def doctor_fix(message: str, config_path: Path) -> str:
     return "run the check command after editing the source TOML files."
 
 
+def profile_problems(config: StackConfig, *, bridge_only: bool = False) -> list[str]:
+    """Catch missing personal profile sections before building the other controllers."""
+    settings = config.platformio
+    projects: dict[Path, set[str]] = {}
+    if not bridge_only and not settings.uses_project_envs:
+        core = settings.core_project or config.core.devices.parent
+        projects[core] = {profile.base_env for profile in settings.core_profiles}
+    if config.path != config.core.devices:
+        bridge = settings.bridge_project or config.path.parent / "bridge"
+        projects.setdefault(bridge, set()).update(p.base_env for p in settings.bridge_profiles)
+
+    problems = []
+    for project, bases in projects.items():
+        if not (project / "platformio.ini").is_file():
+            continue  # setup creates missing project shells
+        ini = read_platformio_config(project)
+        if ini is None:
+            problems.append(
+                f"Cannot read {display_path(project / 'platformio.ini')} or its extra_configs."
+            )
+            continue
+        missing = {s for base in bases for s in section_refs(base) if not ini.has_section(s)}
+        if missing:
+            sections = ", ".join(f"[{s}]" for s in sorted(missing))
+            problems.append(
+                f"Missing PlatformIO section {sections} in {display_path(project)}. "
+                "Check the profile's extends setting and platformio.local.ini."
+            )
+    return problems
+
+
 def project_warnings(config: StackConfig, output_dir: Path) -> list[str]:
     """Return non-fatal warnings about missing generated files and stale includes."""
     warnings: list[str] = []
     project_dir = config.path.parent
     generated_dir = output_dir if output_dir.is_absolute() else project_dir / output_dir
 
-    if not (generated_dir / "platformio-core.ini").exists():
+    if (
+        not config.platformio.uses_project_envs
+        and not (generated_dir / "platformio-core.ini").exists()
+    ):
         missing = generated_dir / "platformio-core.ini"
         warnings.append(f"run generate before opening PlatformIO: missing {display_path(missing)}.")
-    if not (generated_dir / "platformio-bridge.ini").exists():
+    standalone = config.path == config.core.devices
+    if not standalone and not (generated_dir / "platformio-bridge.ini").exists():
         missing = generated_dir / "platformio-bridge.ini"
         warnings.append(f"run generate before opening PlatformIO: missing {display_path(missing)}.")
-    if (
-        config.platformio.core_prefer_system_tools
-        and not (generated_dir / "platformio-core-system-tools.py").exists()
-    ):
-        missing = generated_dir / "platformio-core-system-tools.py"
-        warnings.append(f"run generate before core builds: missing {display_path(missing)}.")
 
-    warnings.extend(
-        _platformio_fragment_warnings(
-            label="core",
-            project=config.platformio.core_project or config.core.devices.parent,
-            fragment=generated_dir / "platformio-core.ini",
-            expected_template_kind="core-controllino-maxi",
+    if not config.platformio.uses_project_envs:
+        warnings.extend(
+            _platformio_fragment_warnings(
+                label="core",
+                project=config.platformio.core_project or config.core.devices.parent,
+                fragment=generated_dir / "platformio-core.ini",
+            )
         )
-    )
+    if standalone:
+        return warnings
     warnings.extend(
         _platformio_fragment_warnings(
             label="bridge",
             project=config.platformio.bridge_project or project_dir / "bridge",
             fragment=generated_dir / "platformio-bridge.ini",
-            expected_template_kind="bridge-esp32-homie",
         )
     )
     return warnings
@@ -75,7 +106,6 @@ def _platformio_fragment_warnings(
     label: str,
     project: Path,
     fragment: Path,
-    expected_template_kind: str,
 ) -> list[str]:
     platformio_ini = project / "platformio.ini"
     if not platformio_ini.exists():
@@ -93,17 +123,4 @@ def _platformio_fragment_warnings(
         warnings.append(
             f"{label} platformio.ini should include `{expected}` in [platformio].extra_configs."
         )
-
-    if parser.has_section("lsh_stack_template"):
-        kind = parser.get("lsh_stack_template", "kind", fallback="")
-        try:
-            version = parser.getint("lsh_stack_template", "version", fallback=0)
-        except ValueError:
-            return [f"{label} template version must be an integer; run templates diff."]
-        if kind != expected_template_kind:
-            message = f"{label} platformio.ini template kind is `{kind}`"
-            warnings.append(f"{message}, expected `{expected_template_kind}`.")
-        if version < TEMPLATE_VERSION:
-            message = f"{label} platformio.ini template version is {version}"
-            warnings.append(f"{message}; current is {TEMPLATE_VERSION}.")
     return warnings

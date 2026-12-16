@@ -3,16 +3,12 @@
 [Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
 [Examples](./examples/README.md) · [All guides](./DOCS.md)
 
-This page describes the hardware pattern used in the current Labo Smart Home
-installation.
+For the [local example](./GETTING_STARTED.md#test-the-core), the Core runs on one
+Controllino Maxi with a button and relay. It needs no ESP32, broker or server.
 
-It is not a wiring manual, and it does not replace the official Controllino
-documentation, local electrical regulations, or review by a qualified professional. Its
-job is narrower: it shows how the public software repositories relate to the hardware in
-the reference installation.
-
-The current public LSH reference installation is built around **six Controllino Maxi
-PLCs**, each paired with an **ESP32 bridge** inside one of the house electrical panels.
+This page describes a larger installation with six controllers, each paired with an
+ESP32 Bridge. Refer to the official hardware documentation and local electrical
+regulations for wiring. Have a qualified professional review the installation.
 
 ## Installation Pattern
 
@@ -52,7 +48,11 @@ The recurring panel pattern uses a small set of building blocks:
 - **external USB extension leads** for bridge maintenance once the panel is closed
 
 Early prototypes used temporary jumper-style wiring on the controller-to-bridge path.
-Current revisions use more robust connector-based links.
+Current revisions use more robust connector-based links. You can compare the
+[early panel](./assets/photos/early-build-panel-progress.webp),
+[cable bundle](./assets/photos/early-build-cable-bundle.webp) and
+[controller close-up](./assets/photos/early-build-controllino-closeup.webp) with the
+finished installation below.
 
 ## Current Panel Snapshot
 
@@ -69,7 +69,7 @@ The image below shows a current panel from the live installation.
 
 <p>
   <img
-    src="./assets/photos/current-panel-overview.jpg"
+    src="./assets/photos/current-panel-overview.webp"
     alt="Current panel with Controllino Maxi and ESP32 bridge"
     width="48%"
   >

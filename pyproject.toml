@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "labo-smart-home"
-version = "0.7.0"
+version = "1.0.0"
 description = "End-to-end Labo Smart Home stack configuration composer"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -50,6 +50,9 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["PLR2004", "S101"]
+# Standalone CI entry points invoke fixed tools from the runner's PATH.
+"scripts/*.py" = ["INP001", "S603", "S607"]
+"scripts/check_examples.py" = ["PLR2004", "S101"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"

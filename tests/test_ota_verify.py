@@ -115,3 +115,17 @@ def test_mirror_checks_each_bit_in_wire_order(codec: str) -> None:
     for change in ({"v": 3.0}, {"v": 2}, {"n": "other"}, {"a": [42] * 9}):
         mirror.values["conf"] = encode({**details, **change}, codec)
         assert not mirror.matches(codec)
+
+
+@pytest.mark.parametrize("wire", [None, {}, {"major": 4}, {**ota_verify.WIRE_V3, "ping": 1}])
+def test_incompatible_manifest_prevents_ping(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wire: object
+) -> None:
+    """Never use a different wire revision's opcode to probe a controller."""
+    deployment = tmp_path / "deployment.json"
+    deployment.write_text(json.dumps({"schema": "lsh-stack-config/v2", "wire": wire}))
+    connect = Mock()
+    monkeypatch.setattr(ota_verify, "_connect", connect)
+    with pytest.raises(ValueError, match="wire protocol"):
+        ota_verify.verify_devices(tmp_path / "unused", deployment, ["demo"])
+    connect.assert_not_called()

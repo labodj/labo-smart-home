@@ -30,16 +30,16 @@ def _decode(payload: bytes | bytearray, codec: str) -> object:
         return None
 
 
-ACTUATORS_STATE = 2
 MAX_BYTE = 255
-WIRE_MAJOR = 3
+# Verify the wire constants before sending any command to the group.
+WIRE_V3 = {"major": 3, "deviceDetails": 1, "actuatorsState": 2, "ping": 5}
 
 
 def _packed_bits(state: object, count: int) -> int | None:
     if (
         not isinstance(state, dict)
         or type(state.get("p")) is not int
-        or state.get("p") != ACTUATORS_STATE
+        or state.get("p") != WIRE_V3["actuatorsState"]
     ):
         return None
     packed = state.get("s")
@@ -82,9 +82,13 @@ class Mirror:
         if self.conf not in self.values or self.state not in self.values:
             return "Missing controller details or packed state."
         details = _decode(self.values[self.conf], codec)
-        if not isinstance(details, dict) or type(details.get("p")) is not int or details["p"] != 1:
+        if (
+            not isinstance(details, dict)
+            or type(details.get("p")) is not int
+            or details["p"] != WIRE_V3["deviceDetails"]
+        ):
             return "Invalid controller details payload."
-        if type(details.get("v")) is not int or details["v"] != WIRE_MAJOR:
+        if type(details.get("v")) is not int or details["v"] != WIRE_V3["major"]:
             return "Incompatible wire protocol version."
         return self._state_problem(details, codec)
 
@@ -161,21 +165,55 @@ def _ping_status(payload: bytes | bytearray, codec: str) -> tuple[bool, str] | N
     return True, "Controller synchronized. Check Homie readiness, topology and state mirror."
 
 
-def _failure_reason(mirror: Mirror | None, codec: str, reason: str) -> str:
-    if mirror is not None:
-        return mirror.problem(codec) or reason
-    return reason
+@dataclass
+class Probe:
+    """A service PING is broadcast. Only this device's reply can satisfy its check."""
+
+    service: str
+    reply: str
+    mirror: Mirror | None = None
+    healthy: bool = False
+    reason: str = "No fresh PING reply. Check the broker, bridge ID and codec."
+
+    def receive(self, message: mqtt.MQTTMessage, codec: str, *, sent: bool) -> None:
+        """Only accept live replies after our PING. A retained state snapshot is useful."""
+        if message.topic != self.reply:
+            if self.mirror:
+                self.mirror.values[message.topic] = bytes(message.payload)
+        elif sent and not message.retain and (status := _ping_status(message.payload, codec)):
+            self.healthy, self.reason = status
+
+    def problem(self, codec: str) -> str | None:
+        """Report a missing or unhealthy reply before checking the state snapshot."""
+        if not self.healthy:
+            return self.reason
+        return self.mirror.problem(codec) if self.mirror else None
 
 
-def verify(
-    config: Path, service: str, topic: str, codec: str, mirror: Mirror | None = None
-) -> bool:
-    """Subscribe before pinging. Retry while the controller completes bootstrap."""
-    client = _connect(config, [topic, *(mirror.topics() if mirror else [])])
+def _subscriptions(probes: list[Probe]) -> dict[str, Probe]:
+    """Route replies and retained mirrors in constant time, without ambiguous ownership."""
+    topics: dict[str, Probe] = {}
+    for probe in probes:
+        for topic in [probe.reply, *(probe.mirror.topics() if probe.mirror else [])]:
+            if topic in topics:
+                raise ValueError(f"Duplicate diagnostic topic: {topic}")
+            topics[topic] = probe
+    return topics
+
+
+def _publish_ping(client: mqtt.Client, services: list[str], ping: bytes) -> None:
+    for service in services:
+        if client.publish(service, ping, qos=1).rc != mqtt.MQTT_ERR_SUCCESS:
+            raise ConnectionError(f"Failed to publish PING on {service}")
+
+
+def _run_probes(config: Path, probes: list[Probe], codec: str, *, retry: bool) -> None:
+    topics = _subscriptions(probes)
+    services = list(dict.fromkeys(probe.service for probe in probes))
+    client = _connect(config, list(topics))
     subscribed = False
     sent = False
-    healthy = False
-    reason = "No fresh PING reply. Check the broker, bridge ID and codec."
+    pending = {probe.reply for probe in probes}
 
     def on_subscribe(
         _client: mqtt.Client,
@@ -190,59 +228,118 @@ def verify(
         subscribed = True
 
     def on_message(_client: mqtt.Client, _: object, message: mqtt.MQTTMessage) -> None:
-        nonlocal healthy, reason
-        if sent and not message.retain and message.topic == topic:
-            healthy, reason = _ping_status(message.payload, codec) or (healthy, reason)
-        elif mirror is not None and message.topic != topic:
-            mirror.values[message.topic] = bytes(message.payload)
+        probe = topics.get(message.topic)
+        if probe is None:
+            return
+        probe.receive(message, codec, sent=sent)
+        # Re-evaluate only this device, including a later regression while waiting for peers.
+        if probe.problem(codec):
+            pending.add(probe.reply)
+        else:
+            pending.discard(probe.reply)
 
     client.on_subscribe = on_subscribe
     client.on_message = on_message
-    ping = msgpack.packb({"p": 5}) if codec == "msgpack" else b'{"p":5}'
+    command = {"p": WIRE_V3["ping"]}
+    ping = (
+        msgpack.packb(command)
+        if codec == "msgpack"
+        else json.dumps(command, separators=(",", ":")).encode()
+    )
     try:
         deadline = time.monotonic() + _PROBE_SECONDS
         next_ping = 0.0
-        while time.monotonic() < deadline:
+        while pending and time.monotonic() < deadline:
             if client.loop(timeout=0.25) != mqtt.MQTT_ERR_SUCCESS:
                 raise ConnectionError("Lost connection during bridge verification")
-            if healthy and (mirror is None or mirror.matches(codec)):
-                return True
-            if subscribed and time.monotonic() >= next_ping:
-                sent = client.publish(service, ping, qos=1).rc == mqtt.MQTT_ERR_SUCCESS
+            if pending and subscribed and (not sent or (retry and time.monotonic() >= next_ping)):
+                _publish_ping(client, services, ping)
+                sent = True
                 next_ping = time.monotonic() + 3
-        sys.stderr.write(
-            f"{topic}: {_failure_reason(mirror if healthy else None, codec, reason)}\n"
-        )
-        return False
     finally:
         client.disconnect()
 
 
-def verify_device(config: Path, deployment: Path, key: str, mode: str) -> bool:
-    """Use the same generated device identity, codec and topics as the firmware."""
+def verify(
+    config: Path, service: str, topic: str, codec: str, mirror: Mirror | None = None
+) -> bool:
+    """After an upload the controller may still be booting, so poll until ready."""
+    probe = Probe(service, topic, mirror)
+    _run_probes(config, [probe], codec, retry=True)
+    if problem := probe.problem(codec):
+        sys.stderr.write(f"{topic}: {problem}\n")
+        return False
+    return True
+
+
+def _targets(deployment: Path, keys: list[str], mode: str) -> tuple[str, list[Probe]]:
     stack = json.loads(deployment.read_text(encoding="utf-8"))
-    bridge = stack["bridge"]["devices"][key]
-    topics = bridge["topics"]
-    name = bridge["deviceName"]
-    mirror = None
-    if mode == "mirror":
-        controller = next(c for c in stack["controllers"].values() if c["deviceName"] == name)
-        mirror = Mirror(
-            name,
-            f"{stack['homieBasePath'].rstrip('/')}/{name}",
-            topics["conf"],
-            topics["state"],
-            {node["id"] for node in controller["actuators"]},
-        )
-    return verify(config, topics["service"], topics["bridge"], stack["protocol"], mirror)
+    if not isinstance(stack, dict) or stack.get("schema") != "lsh-stack-config/v2":
+        raise ValueError("Run generate to create an lsh-stack-config/v2 deployment.")
+    wire = stack.get("wire")
+    if not isinstance(wire, dict) or any(
+        type(wire.get(key)) is not int or wire[key] != value for key, value in WIRE_V3.items()
+    ):
+        raise ValueError("Unsupported wire protocol manifest. Update the launcher.")
+    options = stack["coordinator"]["options"]
+    codec = options["protocol"]
+    if codec not in ("json", "msgpack"):
+        raise ValueError("Unsupported MQTT codec")
+    probes = []
+    for key in keys:
+        controller = stack["controllers"][key]
+        topics = controller["topics"]
+        mirror = None
+        if mode == "mirror":
+            name = controller["deviceName"]
+            mirror = Mirror(
+                name,
+                f"{options['homieBasePath']}{name}",
+                topics["conf"],
+                topics["state"],
+                {node["id"] for node in controller["actuators"]},
+            )
+        service = options["serviceTopic"]
+        probes.append(Probe(service, topics["bridge"], mirror))
+    return codec, probes
+
+
+def verify_device(config: Path, deployment: Path, key: str, mode: str) -> bool:
+    """Check one controller after updating its Bridge."""
+    codec, (probe,) = _targets(deployment, [key], mode)
+    return verify(config, probe.service, probe.reply, codec, probe.mirror)
+
+
+def verify_devices(config: Path, deployment: Path, keys: list[str]) -> bool:
+    """Use one broker session and one request per service topic, even after a timeout."""
+    codec, probes = _targets(deployment, keys, "mirror")
+    _run_probes(config, probes, codec, retry=False)
+    failures = []
+    for index, (key, probe) in enumerate(zip(keys, probes, strict=True), 1):
+        prefix = f"[{index}/{len(keys)}] {key}"
+        if problem := probe.problem(codec):
+            sys.stdout.write(f"{prefix}: {problem} Run bridge diagnose for this device.\n")
+            failures.append(key)
+        else:
+            sys.stdout.write(f"{prefix}: connected, synchronized, Homie states match.\n")
+    names = f" ({', '.join(failures)})" if failures else ""
+    sys.stdout.write(f"Bridges needing attention: {len(failures)}/{len(keys)}{names}.\n")
+    return not failures
+
+
+def main(args: list[str]) -> int:
+    """Verify a single controller or all requested mirrors."""
+    match args:
+        case [config, deployment, key, "fleet", *more]:
+            return int(not verify_devices(Path(config), Path(deployment), [key, *more]))
+        case [config, deployment, key, ("controller" | "mirror") as mode]:
+            return int(not verify_device(Path(config), Path(deployment), key, mode))
+        case _:
+            raise ValueError("Expected broker file, deployment, device and verification mode")
 
 
 if __name__ == "__main__":
     try:
-        if not verify_device(Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3], sys.argv[4]):
-            sys.exit(
-                f"Timed out verifying {sys.argv[4]} for {sys.argv[3]} "
-                f"after {_PROBE_SECONDS} seconds"
-            )
+        sys.exit(main(sys.argv[1:]))
     except (KeyError, OSError, ValueError) as exc:
         sys.exit(f"Bridge verification failed: {exc}")

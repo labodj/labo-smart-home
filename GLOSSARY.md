@@ -12,12 +12,12 @@ precisely. For the broader reading map, use [DOCS.md](./DOCS.md).
 
 ## Core Roles
 
-In the starter, pressing `wall_button` changes the local relay `light`. The controller
-reads the button and drives the output; the bridge reports the change over MQTT. A
-coordinator becomes useful when the same button should affect another device.
+In the local starter the Core reads `wall_button` and toggles the relay `light`. An
+optional Bridge reports the change over MQTT. A Coordinator becomes useful when the same
+button should affect another device.
 
-- **Controller**: the device that handles the real field I/O. In the public reference
-  stack this is `lsh-core` running on a Controllino or Arduino-class controller.
+- **Core** is the `lsh-core` firmware that runs local actions, timers and field I/O.
+- **Controller** is the board running that firmware, such as a Controllino Maxi.
 - **Bridge**: the adapter between the controller link and MQTT/Homie. In the public
   reference stack this is `lsh-bridge` on ESP32.
 - **Orchestrator**: the higher-level automation peer that coordinates multiple devices

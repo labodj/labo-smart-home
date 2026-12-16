@@ -6,7 +6,7 @@
 For exercises 1–3 you can compile with the boards unplugged. Use the launcher from
 [Getting started](../GETTING_STARTED.md). All pin labels are examples. For physical
 tests,
-[check the wiring and install each build over USB](../GETTING_STARTED.md#connect-one-controller-and-bridge)
+[check the wiring and install each build over USB](../GETTING_STARTED.md#test-the-core)
 before trying the buttons. Rebuilding alone leaves the running system unchanged.
 
 ## One button, one light
@@ -14,12 +14,12 @@ before trying the buttons. Rebuilding alone leaves the running system unchanged.
 With Python and PlatformIO installed, start a sample project.
 
 ```bash
-python lsh-stack.pyz new my-home --guided
+python lsh-stack.pyz new my-home
 ```
 
 Accept `panel`. Add one relay `light` on `R0` and one button `wall_button` on `A0`.
-Select `light`, skip MQTT, confirm and build. Open `my-home/core/lsh_devices.toml` and
-find `short = "light"`.
+Select `light`, decline the optional Bridge, confirm and build. Open
+`my-home/lsh_devices.toml` and find `short = "light"`.
 
 ```bash
 cd my-home
@@ -32,7 +32,7 @@ If the device is unknown, check `python lsh-stack.pyz core list`. Next,
 
 ## One room
 
-In the same project append these tables to `core/lsh_devices.toml`.
+In the same project append these tables to `lsh_devices.toml`.
 
 ```toml
 [devices.panel.actuators.desk]
@@ -45,7 +45,13 @@ short = "desk"
 
 Run `python lsh-stack.pyz setup`. Both switches now have independent targets. If the
 generator reports a conflict, check the pin labels and confirm that you appended the
-tables only once. Next, [add a second controller](#two-rooms).
+tables only once.
+
+To move the first switch to the desk light, change `short = "light"` to `short = "desk"`
+under `[devices.panel.buttons.wall_button]`. Build just `panel`. Change it back for the
+next exercise. See [changing a switch](../GETTING_STARTED.md#change-a-switch).
+
+Next, [add a second controller](#two-rooms).
 
 ## Two rooms
 
@@ -66,14 +72,28 @@ short = "lamp"
 ```bash
 python lsh-stack.pyz setup
 python lsh-stack.pyz core list
+```
+
+Expect `panel` and `hall`. Each controller works independently. You can stop here.
+
+## Control another room
+
+Try the [offline demonstration](../README.md#try-it-without-hardware) first to see how
+the Coordinator routes a button press without setting up a broker.
+
+You can [connect both controllers](../GETTING_STARTED.md#add-a-bridge-later) or bring
+them online one at a time. To try the second route, run
+
+```bash
+python lsh-stack.pyz bridge add panel
+python lsh-stack.pyz setup
+python lsh-stack.pyz core list
 python lsh-stack.pyz bridge list
 ```
 
-Expect `panel` and `hall` in both lists. Two ESP32s can share one firmware binary. Give
-each its own matching Device ID during provisioning. If one disappears, check for
-duplicate IDs. Next, [link the rooms](#control-another-room).
-
-## Control another room
+Both Core controllers are present. Only `panel` is on the Bridge list. When ready, run
+`python lsh-stack.pyz bridge add hall` and `setup`. Two ESPs can share one firmware
+binary. Give each its own matching Device ID during provisioning.
 
 Use two provisioned pairs on the same MQTT broker. Under
 `[devices.hall.buttons.entrance]` in the controller file, immediately below `short`, add
@@ -95,23 +115,25 @@ actors = [{ device = "panel", actuators = ["light"] }]
 
 Run `python lsh-stack.pyz setup` and install the updated controller firmware. Start
 **one** [coordination runtime](../GETTING_STARTED.md#choose-one-orchestration-runtime).
-For a local test broker on this computer and Node.js installed, validate first.
+For the standalone service, validate the generated settings offline.
 
 ```bash
-npx labo-smart-home-coordinator --config generated/system-config.json --validate-config
+npx labo-smart-home-coordinator --stack generated/lsh-stack-config.json --validate-config
 ```
 
-When ready to enable remote actions, start the service.
+When ready, start the service with your broker address. For a test broker on this
+computer, use
 
 ```bash
-npx labo-smart-home-coordinator --broker mqtt://localhost:1883 --config generated/system-config.json
+npx labo-smart-home-coordinator --broker mqtt://localhost:1883 --stack generated/lsh-stack-config.json
 ```
 
-Alternatively import `generated/node-red-flow.json` following
-`generated/node-red-setup.md`. A tap switches the hall lamp locally. Hold the button to
-toggle the other room's light. If only taps work, check both devices with
-`bridge verify --all` after [configuring the broker](../STACK_CONFIG.md#bridge-uploads).
-Check for a stale flow or missing coordinator. Next,
+Alternatively
+[import the Node-RED flow or update your existing LSH Logic node](../GETTING_STARTED.md#choose-one-orchestration-runtime).
+A tap switches the hall lamp locally. Hold the button to toggle the other room's light.
+If only taps work, check both devices with `bridge verify --all` after
+[configuring the broker](../STACK_CONFIG.md#bridge-uploads). Check for a stale flow or
+missing coordinator. Next,
 [show both rooms in Home Assistant](#see-your-lights-in-home-assistant).
 
 ## See your lights in Home Assistant

@@ -1,0 +1,232 @@
+"""Translate local controller facts into inputs for one shared Bridge firmware."""
+
+from __future__ import annotations
+
+import re
+from typing import Final, cast
+
+from .errors import StackConfigError
+from .models import JsonObject, StackConfig
+from .render_common import json_list, json_object
+
+STACK_SCHEMA = "lsh-stack-config/v2"
+HOMIE_DEVICE_ID = re.compile(r"[a-z0-9-]{1,32}")
+TOPIC_SUFFIXES = {
+    "input": "IN",
+    "conf": "conf",
+    "state": "state",
+    "events": "events",
+    "bridge": "bridge",
+}
+_BRIDGE_QOS = {
+    "DEVICE_COMMANDS": 2,
+    "SERVICE_COMMANDS": 1,
+    "CONF": 1,
+    "STATE": 1,
+    "EVENTS": 2,
+    "BRIDGE": 1,
+}
+_UINT8_MAX: Final = 255
+_UINT16_MAX: Final = 65535
+MQTT_MAX_TOPIC_BYTES: Final = _UINT16_MAX
+# espMqttClient stores incoming topics in a fixed buffer. Homie reserves 128 bytes.
+_DEFAULT_RX_TOPIC_BYTES: Final = 128
+_SERIAL_FIELDS = {
+    "baud": ("ARDCOM_SERIAL_BAUD", 1, 0xFFFFFFFF),
+    "timeoutMs": ("ARDCOM_SERIAL_TIMEOUT_MS", 1, _UINT8_MAX),
+    "frameIdleTimeoutMs": ("ARDCOM_SERIAL_MSGPACK_FRAME_IDLE_TIMEOUT_MS", 1, _UINT8_MAX),
+    "maxRxBytesPerLoop": ("ARDCOM_SERIAL_MAX_RX_BYTES_PER_LOOP", 1, _UINT16_MAX),
+    "pingIntervalMs": ("PING_INTERVAL_CONTROLLINO_MS", 1, _UINT16_MAX),
+    "connectionTimeoutMs": ("CONNECTION_TIMEOUT_CONTROLLINO_MS", 1, _UINT16_MAX),
+    "bootRetryMs": ("BOOTSTRAP_REQUEST_INTERVAL_MS", 1, _UINT16_MAX),
+}
+
+_SERIAL_DEFINES = {f"CONFIG_{name}": (low, high) for name, low, high in _SERIAL_FIELDS.values()}
+_BRIDGE_BOUNDS = {
+    **_SERIAL_DEFINES,
+    "EMC_MAX_TOPIC_LENGTH": (_DEFAULT_RX_TOPIC_BYTES, _UINT16_MAX),
+    "CONFIG_MQTT_COMMAND_QUEUE_CAPACITY": (1, _UINT8_MAX),
+    "CONFIG_MQTT_MAX_COMMANDS_PER_LOOP": (1, _UINT8_MAX),
+    "CONFIG_MAX_NAME_LENGTH": (1, _UINT8_MAX),
+    "CONFIG_MAX_ACTUATORS": (0, _UINT8_MAX),
+    "CONFIG_MAX_BUTTONS": (0, _UINT8_MAX),
+}
+
+
+def managed_define(name: str) -> bool:
+    """Raw flags cannot override settings shared by the generator and the firmware."""
+    return (
+        name in _BRIDGE_BOUNDS
+        or name
+        in {
+            "HOMIE_CONVENTION_VERSION",
+            "CONFIG_HOMIE_FIRMWARE_VERSION",
+            "CONFIG_ARDCOM_SERIAL_RX_PIN",
+            "CONFIG_ARDCOM_SERIAL_TX_PIN",
+        }
+        or name.startswith(
+            ("CONFIG_MAX_", "CONFIG_MQTT_TOPIC_", "CONFIG_MQTT_QOS_", "CONFIG_MSG_PACK")
+        )
+    )
+
+
+def string_define(name: str, value: str) -> str:
+    """Quote a PlatformIO C string with the escaping used by both codecs."""
+    return f'-D{name}=\\"{value}\\"'
+
+
+def _validate_serial(link: JsonObject, key: str) -> None:
+    if link.get("codec") not in ("json", "msgpack"):
+        raise StackConfigError(f"controllers.{key}.serial.codec must be json or msgpack.")
+    for field, (_, minimum, maximum) in _SERIAL_FIELDS.items():
+        if field in {"frameIdleTimeoutMs", "maxRxBytesPerLoop"} and field not in link:
+            continue
+        value = link.get(field)
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise StackConfigError(f"serial.{field} must be an integer in {minimum}..{maximum}.")
+
+
+def deployment_input(core_export: JsonObject) -> JsonObject:
+    """Read the Core contract once. Only the launcher supplies deployment data."""
+    export = json_object(core_export, "core export")
+    if export.get("schema") != "lsh-core-config/v1":
+        raise StackConfigError(
+            "Unsupported Core export. Use a Core generator that produces lsh-core-config/v1."
+        )
+    controllers: JsonObject = {}
+    names: set[str] = set()
+    serial: JsonObject | None = None
+    for key, raw in json_object(export.get("controllers"), "controllers").items():
+        controller = dict(json_object(raw, f"controllers.{key}"))
+        name = controller.get("deviceName")
+        if not isinstance(name, str) or not HOMIE_DEVICE_ID.fullmatch(name):
+            raise StackConfigError(
+                f"devices.{key}.name must match the Homie device ID "
+                "(1-32 lowercase letters, digits or hyphens). "
+                f"Change only name under [devices.{key}] and keep the key and ID lock."
+            )
+        if name in names:
+            raise StackConfigError(f"Duplicate controller name {name!r}.")
+        names.add(name)
+        link = json_object(controller.pop("serial", None), f"controllers.{key}.serial")
+        _validate_serial(link, key)
+        if serial is not None and link != serial:
+            raise StackConfigError(
+                f"controllers.{key}.serial differs. One shared Bridge firmware requires "
+                "the same serial codec and timing settings."
+            )
+        serial = link
+        controllers[key] = controller
+
+    if serial is None:
+        raise StackConfigError("Core export has no controllers.")
+    wire = json_object(export.get("wire"), "wire")
+    for field in ("major", "deviceDetails", "actuatorsState", "ping"):
+        if type(wire.get(field)) is not int:
+            raise StackConfigError(f"wire.{field} must be an integer.")
+    return {
+        "schema": STACK_SCHEMA,
+        "wire": wire,
+        "controllers": controllers,
+        "networkClicks": json_list(export.get("networkClicks"), "networkClicks"),
+        "bridge": {"serial": serial},
+    }
+
+
+def _controller_flags(controllers: JsonObject, serial: JsonObject) -> dict[str, int]:
+    """A shared binary must fit the largest count for each resource independently."""
+    capacities = {"CONFIG_MAX_ACTUATORS": 0, "CONFIG_MAX_BUTTONS": 0, "CONFIG_MAX_NAME_LENGTH": 0}
+    for key, raw in controllers.items():
+        controller = json_object(raw)
+        for field in ("actuators", "buttons"):
+            limit = f"CONFIG_MAX_{field.upper()}"
+            resources = json_list(controller.get(field), f"controllers.{key}.{field}")
+            capacities[limit] = max(capacities[limit], len(resources))
+        capacities["CONFIG_MAX_NAME_LENGTH"] = max(
+            capacities["CONFIG_MAX_NAME_LENGTH"], len(str(controller["deviceName"]).encode())
+        )
+    for field, (name, _, _) in _SERIAL_FIELDS.items():
+        if field in serial:
+            capacities[f"CONFIG_{name}"] = cast("int", serial[field])
+    return capacities
+
+
+def bridge_flags(
+    config: StackConfig, stack: JsonObject, protocol: str, inbound: list[str]
+) -> list[str]:
+    """Set each define once, after checking the final values used by the firmware."""
+    serial = json_object(json_object(stack["bridge"])["serial"])
+    numbers = _controller_flags(json_object(stack["controllers"]), serial)
+    mqtt = config.mqtt
+    topics = {
+        "base": mqtt.lsh_base_path.rstrip("/"),
+        "service": mqtt.service_topic,
+        **TOPIC_SUFFIXES,
+    }
+    flags = [string_define("CONFIG_MQTT_TOPIC_" + key.upper(), v) for key, v in topics.items()]
+    flags.extend(f"-DCONFIG_MQTT_QOS_{name}={level}U" for name, level in _BRIDGE_QOS.items())
+    if serial["codec"] == "msgpack":
+        flags.append("-DCONFIG_MSG_PACK_ARDUINO")
+    if protocol == "msgpack":
+        flags.append("-DCONFIG_MSG_PACK_MQTT")
+
+    if config.bridge.rx_pin is not None:
+        flags.extend(
+            [
+                f"-DCONFIG_ARDCOM_SERIAL_RX_PIN={config.bridge.rx_pin}U",
+                f"-DCONFIG_ARDCOM_SERIAL_TX_PIN={config.bridge.tx_pin}U",
+            ]
+        )
+    _apply_defines(config, numbers, flags)
+    check_capacity(numbers, mqtt.lsh_base_path, inbound)
+    flags.extend(f"-D{name}={value}U" for name, value in numbers.items())
+    flags.extend(config.bridge.build_flags)
+    return flags
+
+
+def _apply_defines(config: StackConfig, numbers: dict[str, int], flags: list[str]) -> None:
+    for name, value in config.bridge.defines.items():
+        if name in _SERIAL_DEFINES:
+            raise StackConfigError(
+                f"Set {name} via the serial and timing options in lsh_devices.toml."
+            )
+        if name in _BRIDGE_BOUNDS:
+            number = str(value).removesuffix("U")
+            if not re.fullmatch(r"[0-9]{1,10}", number):
+                raise StackConfigError(f"{name} must be an unsigned integer.")
+            if name.startswith("CONFIG_MAX_") and int(number) < numbers[name]:
+                raise StackConfigError(
+                    f"{name} must be an unsigned integer of at least {numbers[name]}."
+                )
+            numbers[name] = int(number)
+        elif managed_define(name):
+            raise StackConfigError(f"{name} conflicts with the generated configuration.")
+        elif value is True:
+            flags.append(f"-D{name}")
+        elif value is not False:
+            flags.append(f"-D{name}={value}")
+
+
+def check_capacity(numbers: dict[str, int], base: str, inbound: list[str]) -> None:
+    """Validate buffer widths and relationships on the actual numeric values."""
+    for name, value in numbers.items():
+        low, high = _BRIDGE_BOUNDS[name]
+        if not low <= value <= high:
+            raise StackConfigError(f"{name} must be an unsigned integer in {low}..{high}.")
+
+    # mqtt.hpp reserves three bytes in the base and two more per suffix.
+    longest = max(map(len, TOPIC_SUFFIXES.values()))
+    if len(base.encode()) + numbers["CONFIG_MAX_NAME_LENGTH"] + longest + 5 > _UINT8_MAX:
+        raise StackConfigError("Shorten mqtt.lsh_base_path or CONFIG_MAX_NAME_LENGTH.")
+    limit = numbers.get("EMC_MAX_TOPIC_LENGTH", _DEFAULT_RX_TOPIC_BYTES)
+    if any(len(topic.encode()) > limit for topic in inbound):
+        raise StackConfigError(
+            f"A Bridge command or service topic exceeds EMC_MAX_TOPIC_LENGTH ({limit} bytes). "
+            "Shorten mqtt.lsh_base_path or mqtt.service_topic."
+        )
+    ping = numbers["CONFIG_PING_INTERVAL_CONTROLLINO_MS"]
+    if numbers["CONFIG_CONNECTION_TIMEOUT_CONTROLLINO_MS"] <= ping:
+        raise StackConfigError(
+            "CONFIG_CONNECTION_TIMEOUT_CONTROLLINO_MS must exceed "
+            "CONFIG_PING_INTERVAL_CONTROLLINO_MS."
+        )

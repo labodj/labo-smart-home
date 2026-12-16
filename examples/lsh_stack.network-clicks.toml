@@ -1,42 +1,24 @@
 #:schema ../schemas/lsh_stack.schema.json
 
-schema_version = 1
+schema_version = 2
 
 [core]
 devices = "../../lsh-core/examples/multi-device-project/lsh_devices.toml"
 
-[transport]
-mode = "serial_bridge"
-
 [mqtt]
-codec = "json"
-lsh_base_path = "LSH/"
+codec = "msgpack"
+lsh_base_path = "house/"
 homie_base_path = "homie/5/"
-service_topic = "LSH/Node-RED/SRV"
+service_topic = "house/Node-RED/SRV"
 
 [coordinator]
-click_timeout = "2s"
+click_timeout = "250ms" # The Coordinator and Node-RED receive 0.25 seconds.
 other_devices_prefix = "other_devices"
 
 [node_red]
 export_topics = "flow"
 export_topics_key = "lsh_topics"
 other_actors_context = "global"
-
-[platformio]
-
-[[platformio.core_profiles]]
-name = "release"
-extends = "env:release"
-default = true
-
-[[platformio.bridge_profiles]]
-name = "release"
-extends = "env:release"
-default = true
-
-[external_actors.zigbee_table_lamp]
-state_key = "other_devices.zigbee_table_lamp.state"
 
 [[network_clicks]]
 source = "j2.btn1"

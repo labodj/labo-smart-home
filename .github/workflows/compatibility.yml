@@ -1,0 +1,86 @@
+name: Candidate compatibility
+
+on:
+  workflow_dispatch:
+    inputs:
+      core:
+        description: lsh-core commit SHA
+        type: string
+        required: true
+      coordinator:
+        description: labo-smart-home-coordinator commit SHA
+        type: string
+        required: true
+      logic:
+        description: node-red-contrib-lsh-logic commit SHA
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  examples:
+    name: Import generated projects in the Coordinator and Node-RED
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require immutable candidate references
+        env:
+          CORE: ${{ inputs.core }}
+          COORDINATOR: ${{ inputs.coordinator }}
+          LOGIC: ${{ inputs.logic }}
+        run: |
+          for sha in "$CORE" "$COORDINATOR" "$LOGIC"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "Use a full commit SHA for each candidate."; exit 1; }
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: labo-smart-home
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: labodj/lsh-core
+          ref: ${{ inputs.core }}
+          path: lsh-core
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: labodj/labo-smart-home-coordinator
+          ref: ${{ inputs.coordinator }}
+          path: labo-smart-home-coordinator
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: labodj/node-red-contrib-lsh-logic
+          ref: ${{ inputs.logic }}
+          path: node-red-contrib-lsh-logic
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: "26"
+      - name: Build candidate Coordinator
+        working-directory: labo-smart-home-coordinator
+        run: |
+          npm ci
+          npm run build
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP"
+      - name: Check the package actually resolved by the editor
+        working-directory: node-red-contrib-lsh-logic
+        run: |
+          npm ci
+          npm install --ignore-scripts --no-save "$RUNNER_TEMP"/labo-smart-home-coordinator-*.tgz
+          npm ls --depth=0 labo-smart-home-coordinator
+          diff -qr ../labo-smart-home-coordinator/dist node_modules/labo-smart-home-coordinator/dist
+      - name: Test both readers against the same examples without MQTT
+        working-directory: labo-smart-home
+        env:
+          LSH_COORDINATOR_CLI:
+            ${{ github.workspace }}/labo-smart-home-coordinator/dist/cli.js
+          LSH_LOGIC_ROOT: ${{ github.workspace }}/node-red-contrib-lsh-logic
+        run: |
+          python -m pip install uv==0.13.15
+          uv run --locked python scripts/check_examples.py

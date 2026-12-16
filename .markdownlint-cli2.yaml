@@ -9,6 +9,8 @@ config:
     allowed_elements:
       - img
       - p
+      - picture
+      - source
       - table
       - td
       - tr

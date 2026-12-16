@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,16 +34,22 @@ def template_files(config: StackConfig) -> dict[Path, str]:
     root = config.path.parent
     core = config.platformio.core_project or config.core.devices.parent
     bridge = config.platformio.bridge_project or root / "bridge"
+    files = (
+        {}
+        if config.platformio.uses_project_envs
+        else {
+            core / "platformio.ini": CORE_PLATFORMIO_TEMPLATE.replace(
+                "../generated/platformio-core.ini",
+                path_for_platformio(root / "generated/platformio-core.ini", core),
+            ),
+            core / "scripts/lsh_core_bootstrap.py": CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
+            core / "src/main.cpp": CORE_MAIN_TEMPLATE,
+        }
+    )
+    if config.path == config.core.devices:
+        return files
     return {
-        core / "platformio.ini": CORE_PLATFORMIO_TEMPLATE.replace(
-            "../generated/platformio-core.ini",
-            path_for_platformio(root / "generated/platformio-core.ini", core),
-        ).replace(
-            "custom_lsh_config = lsh_devices.toml",
-            f"custom_lsh_config = {path_for_platformio(config.core.devices, core)}",
-        ),
-        core / "scripts/lsh_core_bootstrap.py": CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
-        core / "src/main.cpp": CORE_MAIN_TEMPLATE,
+        **files,
         bridge / "platformio.ini": BRIDGE_PLATFORMIO_TEMPLATE.replace(
             "../generated/platformio-bridge.ini",
             path_for_platformio(root / "generated/platformio-bridge.ini", bridge),
@@ -51,13 +58,15 @@ def template_files(config: StackConfig) -> dict[Path, str]:
     }
 
 
-def record_templates(config: StackConfig) -> None:
-    """Record originals only when a new installation has just been created."""
+def record_templates(config: StackConfig, created: dict[Path, str]) -> None:
+    """Track only newly installed templates. Adding a Bridge keeps the original Core hashes."""
     root = config.path.parent
-    hashes = {
-        str(path.relative_to(root)): _digest(content)
-        for path, content in template_files(config).items()
-    }
+    manifest = root / MANIFEST
+    _safe_path(root, manifest)
+    hashes = _read_manifest(manifest)
+    for path in template_files(config):
+        if path in created:
+            hashes[path.relative_to(root).as_posix()] = _digest(created[path])
     _save_manifest(root, hashes)
 
 
@@ -69,6 +78,11 @@ def _safe_path(root: Path, path: Path) -> None:
     while current != root:
         if current.is_symlink():
             raise StackConfigError(f"refusing a symlink in template path: {current}")
+        if current.exists():
+            if current == path and not current.is_file():
+                raise StackConfigError(f"Expected a file at {path}.")
+            if current != path and not current.is_dir():
+                raise StackConfigError(f"Expected a directory at {current}.")
         current = current.parent
 
 
@@ -76,7 +90,9 @@ def _save_manifest(root: Path, hashes: dict[str, str]) -> None:
     path = root / MANIFEST
     _safe_path(root, path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(path, json.dumps({"schema": 1, "files": hashes}, indent=2) + "\n")
+    content = json.dumps({"schema": 1, "files": hashes}, indent=2) + "\n"
+    if not path.is_file() or path.read_text(encoding="utf-8") != content:
+        _atomic_write(path, content)
 
 
 def _atomic_write(path: Path, content: str) -> None:
@@ -106,12 +122,12 @@ def update_templates(config: StackConfig, *, action: str) -> int:
     conflicts = 0
     for path, desired in template_files(config).items():
         _safe_path(root, path)
-        relative = str(path.relative_to(root))
+        relative = path.relative_to(root).as_posix()
         current = path.read_text(encoding="utf-8") if path.exists() else None
         if current == desired:
             hashes[relative] = _digest(desired)
             continue
-        safe = current is not None and hashes.get(relative) == _digest(current)
+        safe = current is not None and _digest(current) == hashes.get(relative)
         label = "update available" if safe else "custom/unknown: preserved"
         sys.stdout.write(f"{relative}: {label}\n")
         if action == "diff":
@@ -139,7 +155,7 @@ def update_templates(config: StackConfig, *, action: str) -> int:
         with copy.open("x", encoding="utf-8") as handle:
             handle.write(current)
         _atomic_write(path, desired)
-        hashes[str(path.relative_to(root))] = _digest(desired)
+        hashes[path.relative_to(root).as_posix()] = _digest(desired)
         sys.stdout.write(f"updated {path.relative_to(root)}; backup: {copy.relative_to(root)}\n")
     _save_manifest(root, hashes)
     sys.stdout.write(
@@ -159,9 +175,13 @@ def _read_manifest(path: Path) -> dict[str, str]:
         raise StackConfigError(f"invalid {MANIFEST}: {exc}; restore its backup") from exc
     if (
         not isinstance(raw, dict)
-        or raw.get("schema") != 1
-        or not isinstance(raw.get("files"), dict)
-        or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw["files"].items())
+        or set(raw) != {"schema", "files"}
+        or type(raw["schema"]) is not int
+        or raw["schema"] != 1
+        or not isinstance(raw["files"], dict)
+        or not all(
+            isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) for v in raw["files"].values()
+        )
     ):
         raise StackConfigError(f"invalid {MANIFEST}; restore its backup")
     return dict(raw["files"])

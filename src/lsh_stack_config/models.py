@@ -9,11 +9,8 @@ from typing import Literal, TypeAlias
 JsonObject: TypeAlias = dict[str, object]
 ContextTarget: TypeAlias = Literal["none", "flow", "global"]
 MqttCodec: TypeAlias = Literal["auto", "json", "msgpack"]
-HomieVersion: TypeAlias = Literal["3", "4", "5"]
-TransportMode: TypeAlias = Literal["serial_bridge"]
 ClickType: TypeAlias = Literal["long", "super_long"]
 ActuatorRef: TypeAlias = str | int
-UploadMethod: TypeAlias = Literal["usb", "ota"]
 DefineValue: TypeAlias = bool | int | str
 
 
@@ -27,17 +24,10 @@ class CoreSettings:
 
 
 @dataclass(frozen=True)
-class TransportSettings:
-    """Deployment transport between the controller and MQTT-facing runtime."""
-
-    mode: TransportMode = "serial_bridge"
-
-
-@dataclass(frozen=True)
 class MqttSettings:
     """MQTT-facing settings shared by bridge, coordinator and Node-RED."""
 
-    codec: MqttCodec = "auto"
+    codec: MqttCodec = "json"
     lsh_base_path: str = "LSH/"
     homie_base_path: str = "homie/5/"
     service_topic: str = "LSH/Node-RED/SRV"
@@ -87,6 +77,17 @@ class CoreProfileSettings:
     name: str
     base_env: str
     default: bool = False
+    project_envs: dict[str, str] | None = None
+
+
+DEFAULT_CORE_PROFILES = (
+    CoreProfileSettings("release", "common_release", default=True),
+    CoreProfileSettings("debug", "common_debug"),
+)
+DEFAULT_BRIDGE_PROFILES = (
+    BridgeProfileSettings("release", "lsh_bridge_release", default=True),
+    BridgeProfileSettings("debug", "lsh_bridge_debug"),
+)
 
 
 @dataclass(frozen=True)
@@ -100,7 +101,11 @@ class PlatformioSettings:
     core_env_prefix: str = "core"
     bridge_env_prefix: str = "bridge"
     bridge_profiles: tuple[BridgeProfileSettings, ...] = ()
-    core_prefer_system_tools: bool = False
+
+    @property
+    def uses_project_envs(self) -> bool:
+        """A hand-written Core project owns its environments and build hooks."""
+        return bool(self.core_profiles and self.core_profiles[0].project_envs is not None)
 
 
 @dataclass(frozen=True)
@@ -113,77 +118,33 @@ class BridgeDeployTarget:
 
 
 @dataclass(frozen=True)
-class BridgeOtaSettings:
-    """Arguments for the standard Homie/MQTT OTA helper."""
+class BrokerSettings:
+    """Connection for optional checks and uploads. Only the password variable name is stored."""
 
-    broker_host: str | None = None
-    broker_port: int | None = None
-    broker_username: str | None = None
-    broker_username_env: str | None = None
-    broker_password: str | None = None
-    broker_password_env: str | None = None
-    base_topic: str | None = None
-    homie_version: HomieVersion = "5"
+    host: str
+    port: int = 1883
+    username: str | None = None
+    username_env: str | None = None
+    password_env: str | None = None
     timeout: int | None = None
-    broker_tls_cacert: str | None = None
-    broker_tls_certfile: str | None = None
-    broker_tls_keyfile: str | None = None
-    broker_tls_insecure: bool = False
-
-
-@dataclass(frozen=True)
-class BridgeDeploySettings:
-    """Bridge upload policy used to generate PlatformIO upload environments."""
-
-    default_method: UploadMethod = "usb"
-    usb_port_template: str | None = None
-    ota: BridgeOtaSettings | None = None
-    devices: tuple[BridgeDeployTarget, ...] = ()
-
-
-@dataclass(frozen=True)
-class DeploySettings:
-    """Deployment helpers generated beside the stack configuration."""
-
-    bridge: BridgeDeploySettings = field(default_factory=BridgeDeploySettings)
-
-
-@dataclass(frozen=True)
-class DefineOverride:
-    """One typed ``-D`` override for generated bridge firmware build flags."""
-
-    name: str
-    value: DefineValue
-
-
-@dataclass(frozen=True)
-class BridgeBuildFlagOverrides:
-    """Raw bridge build flags appended after generated and typed flags."""
-
-    append: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class BridgeEnvironmentOverrides:
-    """Bridge firmware overrides that survive generated PlatformIO regeneration."""
-
-    defines: tuple[DefineOverride, ...] = ()
-    build_flags: BridgeBuildFlagOverrides = field(default_factory=BridgeBuildFlagOverrides)
+    tls_cacert: str | None = None
+    tls_certfile: str | None = None
+    tls_keyfile: str | None = None
+    tls_insecure: bool = False
 
 
 @dataclass(frozen=True)
 class BridgeSettings:
-    """User-facing bridge firmware override layers owned by the stack file."""
+    """One board and pin pair for the shared firmware, with optional per-device targets."""
 
-    defaults: BridgeEnvironmentOverrides = field(default_factory=BridgeEnvironmentOverrides)
-
-
-@dataclass(frozen=True)
-class ExternalActor:
-    """Optional documentation and validation metadata for a non-LSH target."""
-
-    name: str
-    state_key: str | None = None
+    board: str | None = None
+    rx_pin: int | None = None
+    tx_pin: int | None = None
+    selected_devices: tuple[str, ...] = ()
+    usb_port_template: str | None = None
+    devices: tuple[BridgeDeployTarget, ...] = ()
+    defines: dict[str, DefineValue] = field(default_factory=dict)
+    build_flags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -210,14 +171,11 @@ class StackConfig:
     """Complete normalized stack TOML configuration."""
 
     path: Path
-    schema_version: int
     core: CoreSettings
-    transport: TransportSettings = field(default_factory=TransportSettings)
     mqtt: MqttSettings = field(default_factory=MqttSettings)
     coordinator: CoordinatorSettings = field(default_factory=CoordinatorSettings)
     node_red: NodeRedSettings = field(default_factory=NodeRedSettings)
     platformio: PlatformioSettings = field(default_factory=PlatformioSettings)
-    deploy: DeploySettings = field(default_factory=DeploySettings)
+    broker: BrokerSettings | None = None
     bridge: BridgeSettings = field(default_factory=BridgeSettings)
-    external_actors: tuple[ExternalActor, ...] = ()
     network_clicks: tuple[NetworkClick, ...] = ()

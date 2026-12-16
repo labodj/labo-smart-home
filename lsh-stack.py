@@ -11,5 +11,4 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-main = import_module("lsh_stack_config.cli").main
-raise SystemExit(main())
+import_module("lsh_stack_config.cli").entrypoint()

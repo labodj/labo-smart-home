@@ -33,7 +33,7 @@ def test_lsh_stack_new_uses_zipapp_launcher_command(
     monkeypatch.setattr(sys, "argv", [str(archive), "new"])
     monkeypatch.setattr(sys, "executable", "/usr/bin/python3")
 
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
     output = capsys.readouterr().out
     readme = (project / "README.md").read_text(encoding="utf-8")
     stack_toml = (project / "lsh_stack.toml").read_text(encoding="utf-8")
@@ -44,8 +44,9 @@ def test_lsh_stack_new_uses_zipapp_launcher_command(
     assert f"{launcher} status" in readme
     assert f"{launcher} doctor" in readme
     assert f"- cd {command_arg(project)}" in output
-    assert "[bridge.defaults.build_flags]" in stack_toml
-    assert '# append = ["-Wall"]' in stack_toml
+    stack = tomllib.loads(stack_toml)
+    assert (project / stack["core"]["devices"]).is_file()
+    assert stack["bridge"] == {"board": "esp32dev", "rx_pin": 16, "tx_pin": 17}
 
 
 def test_cli_help_shows_first_run_examples(

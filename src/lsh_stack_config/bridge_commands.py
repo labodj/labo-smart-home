@@ -12,8 +12,7 @@ from .cli_runtime import (
     run_or_print,
     subprocess_env_with_ota_password,
 )
-from .commands import device_arguments, stack_command
-from .deploy import uses_generated_bridge_ota_script
+from .commands import stack_command
 from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import BridgeProfileSettings, JsonObject, StackConfig
@@ -127,7 +126,7 @@ def _verify_command(ota_config: Path, device: str, mode: str) -> list[str]:
 def verify_bridges(
     args: argparse.Namespace, config: StackConfig, stack: JsonObject, output: Path
 ) -> int:
-    """Check all requested devices even when a previous probe has failed."""
+    """Run one probe process for the broker, irrespective of firmware profiles."""
     if args.port or args.profile or args.debug or args.duration is not None:
         raise StackConfigError(
             "Use bridge verify DEVICE or bridge verify --all without build or serial options."
@@ -136,33 +135,14 @@ def verify_bridges(
         tuple(bridge_devices(stack)), args.devices, all_devices=args.all_devices
     )
     broker = output / "bridge-ota.json"
-    if not uses_generated_bridge_ota_script(config):
+    if config.broker is None:
         raise StackConfigError(
-            f"Configure the built-in [deploy.bridge.ota] MQTT settings in {config.path}, "
+            f"Configure the built-in [broker] MQTT settings in {config.path}, "
             f"then run {stack_command('generate', config)}."
         )
     env = None if args.dry_run else _probe_environment(output, config, stack)
-    failures = []
-    for index, device in enumerate(devices, 1):
-        if not args.dry_run:
-            sys.stdout.write(f"[{index}/{len(devices)}] {device} — checking bridge\n")
-            sys.stdout.flush()
-        rc = run_or_print(_verify_command(broker, device, "mirror"), dry_run=args.dry_run, env=env)
-        if rc:
-            sys.stderr.write(
-                f"{device}: verification failed. Check broker settings, Device ID and UART. "
-                f"Run {stack_command('bridge', config, 'diagnose', *device_arguments(device))}."
-                "\n"
-            )
-            failures.append(device)
-        elif not args.dry_run:
-            sys.stdout.write(
-                f"{device}: bridge online, controller connected, synchronized, Homie states match."
-                "\n"
-            )
-    if not args.dry_run:
-        _probe_summary(failures, len(devices))
-    return int(bool(failures))
+    command = _verify_command(broker, devices[0], "fleet")
+    return run_or_print([*command, *devices[1:]], dry_run=args.dry_run, env=env)
 
 
 def _probe_environment(
@@ -176,11 +156,6 @@ def _probe_environment(
     if not shutil.which("uv"):
         raise StackConfigError("Install uv to run the MQTT probe, then retry bridge verify.")
     return subprocess_env_with_ota_password(output / "bridge-ota.json", dry_run=False)
-
-
-def _probe_summary(failures: list[str], total: int) -> None:
-    names = f": {', '.join(failures)}" if failures else ""
-    sys.stdout.write(f"{len(failures)} of {total} bridges require attention{names}.\n")
 
 
 def _upload_and_verify(

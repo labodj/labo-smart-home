@@ -25,29 +25,22 @@ def json_list(raw: object, path: str = "value") -> list[object]:
     return cast("list[object]", raw)
 
 
-def core_device_keys(stack: JsonObject) -> list[str]:
-    """Use hardware keys in the ordered device selection from the core export."""
-    by_name = {
-        str(json_object(device)["deviceName"]): key
-        for key, device in json_object(stack["controllers"]).items()
-    }
-    system = json_object(json_object(stack["coordinator"])["systemConfig"])
-    try:
-        return [
-            by_name[str(json_object(device)["name"])] for device in json_list(system["devices"])
-        ]
-    except KeyError as exc:
-        raise StackConfigError(f"coordinator device has no matching controller: {exc}") from exc
+def core_build_keys(stack: JsonObject) -> list[str]:
+    """Only mixed installations need a separate list of local build targets."""
+    if "coreDevices" in stack:
+        return [str(key) for key in json_list(stack["coreDevices"])]
+    return list(bridge_devices(stack))
 
 
 def mqtt_device_name(stack: JsonObject, key: str) -> str:
     """Provision this Homie ID to match the coordinator subscription for the device."""
-    return str(json_object(bridge_devices(stack)[key])["deviceName"])
+    controller = json_object(json_object(stack["controllers"])[key], f"controllers.{key}")
+    return str(controller["deviceName"])
 
 
 def bridge_devices(stack: JsonObject) -> JsonObject:
-    """Return bridge devices keyed by generated bridge identifier."""
-    return json_object(json_object(stack["bridge"])["devices"])
+    """Only controllers selected for networking are in the deployment contract."""
+    return json_object(stack["controllers"], "controllers")
 
 
 def default_core_profile(
@@ -67,8 +60,8 @@ def default_bridge_profile(
 def bridge_profiles_for_device(
     config: StackConfig, device: str
 ) -> tuple[BridgeProfileSettings, ...]:
-    """Return allowed profiles in default-first order, preserving legacy unrestricted devices."""
-    target = next((t for t in config.deploy.bridge.devices if t.device == device), None)
+    """Return allowed profiles with the preferred one first."""
+    target = next((t for t in config.bridge.devices if t.device == device), None)
     profiles = config.platformio.bridge_profiles
     if target is None or not target.profiles:
         default = default_bridge_profile(profiles)
@@ -82,11 +75,6 @@ def bridge_profiles_for_device(
     return tuple(by_name[name] for name in target.profiles)
 
 
-def profile_key(profile: BridgeProfileSettings | CoreProfileSettings) -> str:
-    """Return the stable deploy-plan key for a firmware profile."""
-    return profile.name
-
-
 def bridge_build_env(config: StackConfig, profile: BridgeProfileSettings) -> str:
     """Return the PlatformIO build environment name for a bridge profile."""
     return "_".join((slug(config.platformio.bridge_env_prefix), slug(profile.name)))
@@ -94,6 +82,13 @@ def bridge_build_env(config: StackConfig, profile: BridgeProfileSettings) -> str
 
 def core_build_env(config: StackConfig, device: str, profile: CoreProfileSettings) -> str:
     """Return the PlatformIO build environment name for a core profile and device."""
+    if profile.project_envs is not None:
+        env = profile.project_envs.get(device.lower())
+        if not env:
+            raise StackConfigError(
+                f"No {profile.name} environment in platformio.ini has custom_lsh_device = {device}."
+            )
+        return env
     suffix = None if profile.default else profile.name
     return env_name(config.platformio.core_env_prefix, device, suffix)
 

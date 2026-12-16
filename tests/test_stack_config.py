@@ -14,10 +14,9 @@ import pytest
 from lsh_stack_config import cli, cli_runtime, scaffold
 from lsh_stack_config.composer import compose_stack
 from lsh_stack_config.core_export import installed_lsh_core_tools
-from lsh_stack_config.development import development_status, switch_dependencies
 from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.launcher import command_arg
-from lsh_stack_config.models import JsonObject, StackConfig
+from lsh_stack_config.models import JsonObject
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import write_output_tree
 from lsh_stack_config.render_guides import render_generated_readme
@@ -42,7 +41,7 @@ def test_stack_config_generates_end_to_end_node_red_and_bridge_config(tmp_path: 
     config_path = _write_stack_config(
         tmp_path,
         """
-        schema_version = 1
+        schema_version = 2
 
         [core]
         devices = "lsh_devices.toml"
@@ -52,9 +51,6 @@ def test_stack_config_generates_end_to_end_node_red_and_bridge_config(tmp_path: 
 
         [coordinator]
         click_timeout = "2500ms"
-
-        [external_actors.zigbee_table_lamp]
-        state_key = "other_devices.zigbee_table_lamp.state"
 
         [[network_clicks]]
         source = "panel.logic_button"
@@ -68,30 +64,19 @@ def test_stack_config_generates_end_to_end_node_red_and_bridge_config(tmp_path: 
     panel = _device_entry(stack, "panel")
     action = panel["longClickButtons"][0]
 
-    assert stack["protocol"] == "json"
-    assert (
-        "-DCONFIG_MSG_PACK_ARDUINO" in stack["bridge"]["devices"]["panel"]["platformioBuildFlags"]
-    )
-    assert (
-        "-DCONFIG_MSG_PACK_MQTT" not in stack["bridge"]["devices"]["panel"]["platformioBuildFlags"]
-    )
+    assert stack["coordinator"]["options"]["protocol"] == "json"
+    assert stack["schema"] == "lsh-stack-config/v2"
+    assert "-DCONFIG_MSG_PACK_ARDUINO" in stack["bridge"]["platformioBuildFlags"]
+    assert "-DCONFIG_MSG_PACK_MQTT" not in stack["bridge"]["platformioBuildFlags"]
+    assert all("platformioBuildFlags" not in device for device in stack["controllers"].values())
     assert stack["coordinator"]["options"]["clickTimeout"] == 2.5
     assert action == {
         "id": 7,
         "actors": [{"name": "lights", "allActuators": False, "actuators": [3]}],
         "otherActors": ["zigbee_table_lamp"],
     }
-    assert stack["externalActors"] == [
-        {
-            "name": "zigbee_table_lamp",
-            "stateKey": "other_devices.zigbee_table_lamp.state",
-        }
-    ]
     assert "externalActors" not in stack["nodeRed"]["lshLogic"]
-    assert (
-        json.loads(stack["nodeRed"]["lshLogic"]["systemConfigJson"])
-        == stack["coordinator"]["systemConfig"]
-    )
+    assert "systemConfigJson" not in stack["nodeRed"]["lshLogic"]
 
 
 def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path) -> None:
@@ -99,7 +84,7 @@ def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path
     config_path = _write_stack_config(
         tmp_path,
         """
-        schema_version = 1
+        schema_version = 2
 
         [core]
         devices = "lsh_devices.toml"
@@ -118,15 +103,14 @@ def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path
         extends = "bridge_base"
         default = true
 
-        [deploy.bridge]
-        default_method = "ota"
+        [bridge]
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
-        broker_username = "homie"
-        broker_password_env = "LSH_OTA_PASSWORD"
+        [broker]
+        host = "mqtt.lan"
+        username = "homie"
+        password_env = "LSH_OTA_PASSWORD"
 
-        [deploy.bridge.devices.panel]
+        [bridge.devices.panel]
         usb_port = "/dev/ttyUSB0"
         """,
     )
@@ -137,16 +121,15 @@ def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path
     write_output_tree(output_dir, config, stack)
 
     bridge_ini = (output_dir / "platformio-bridge.ini").read_text(encoding="utf-8")
-    deploy_plan = json.loads((output_dir / "deploy-plan.json").read_text(encoding="utf-8"))
     generated_readme = (output_dir / "README.generated.md").read_text(encoding="utf-8")
     expected_template = (
         "custom_lsh_stack_ota_template = {python} ../generated/bridge-ota.py "
         "--config ../generated/bridge-ota.json --device-id={device} {firmware}"
     )
-    expected_command = (
-        "python ../generated/bridge-ota.py --config ../generated/bridge-ota.json "
-        "--device-id=panel $SOURCE"
-    )
+
+    core_ini = (output_dir / "platformio-core.ini").read_text()
+    assert core_ini.count("core_panel core_lights") == 1
+    assert core_ini.count("custom_lsh_stack_core_envs = ${lsh_stack_core.envs_0}") == 2
 
     assert "[lsh_stack_bridge_wide]" in bridge_ini
     assert "-DCONFIG_MAX_ACTUATORS=1U" in bridge_ini
@@ -161,54 +144,11 @@ def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path
     assert "[env:bridge_release_usb_panel]" in bridge_ini
     assert "extends = env:bridge_release" in bridge_ini
     assert "upload_port = /dev/ttyUSB0" in bridge_ini
-    assert deploy_plan["bridgeFirmware"]["buildEnv"] == "bridge_release"
-    assert deploy_plan["bridgeFirmware"]["usbTargets"]["panel"] == {
-        "env": "bridge_release_usb_panel",
-        "uploadPort": "/dev/ttyUSB0",
-        "command": [
-            "platformio",
-            "run",
-            "-d",
-            str(tmp_path / "bridge"),
-            "-e",
-            "bridge_release_usb_panel",
-            "-t",
-            "upload",
-        ],
-    }
-    assert deploy_plan["bridge"]["panel"]["otaTarget"] == "lsh_ota_panel"
-    assert deploy_plan["bridge"]["panel"]["defaultMethod"] == "ota"
-    assert deploy_plan["bridge"]["panel"]["defaultUploadCommand"] == expected_command
-    assert deploy_plan["bridge"]["panel"]["usbPort"] == "/dev/ttyUSB0"
-    assert deploy_plan["batch"]["buildAllBridgeProfiles"] == [
-        "platformio",
-        "run",
-        "-d",
-        str(tmp_path / "bridge"),
-        "-e",
-        "bridge_release",
-    ]
-    core_ini = (output_dir / "platformio-core.ini").read_text(encoding="utf-8")
-    assert (
-        "extra_scripts =\n"
-        "    pre:.pio/libdeps/core_panel/lsh-core/tools/platformio_lsh_static_config.py" in core_ini
-    )
-    assert "LSH OTA <device>" in generated_readme
-    assert " ota panel" in generated_readme
-    assert "OTA custom targets are not generated until" not in generated_readme
-    assert "bridge-platformio-flags/bridge.txt" in generated_readme
-    assert "platformio-bridge-targets.py" in generated_readme
-    assert "bridge_release_usb_panel" in generated_readme
-    assert "Upload.\n\nIf newly generated custom targets" in generated_readme
-    assert "--protocol msgpack" in generated_readme
-    assert "--config" in generated_readme
-    assert "Developer: Reload Window" in generated_readme
+    assert "bridge verify --all" in generated_readme
+    assert "LSH_OTA_PASSWORD" not in json.dumps(stack)
 
 
-def test_output_generation_skips_unchanged_files(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_output_generation_skips_unchanged_files(tmp_path: Path) -> None:
     """Regenerating identical output should preserve build-input modification times."""
     config_path = _write_stack_config(
         tmp_path,
@@ -216,20 +156,28 @@ def test_output_generation_skips_unchanged_files(
         [core]
         devices = "lsh_devices.toml"
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
+        [broker]
+        host = "mqtt.lan"
         """,
     )
     config = load_stack_config(config_path)
     stack = compose_stack(config, _core_export())
     output_dir = tmp_path / "generated"
-    expected = write_output_tree(output_dir, config, stack)
-
-    def reject_write(*_args: object, **_kwargs: object) -> None:
-        raise AssertionError("unchanged generated files must not be rewritten")
-
-    monkeypatch.setattr(Path, "write_text", reject_write)
-    assert write_output_tree(output_dir, config, stack) == expected
+    created = write_output_tree(output_dir, config, stack)
+    assert set(created.values()) == {"created"}
+    original = output_dir / "lsh-stack-config.json"
+    original.write_bytes(original.read_bytes().replace(b"\n", b"\r\n"))
+    timestamps = {path: path.stat().st_mtime_ns for path in created}
+    assert write_output_tree(output_dir, config, stack) == {}
+    assert {path: path.stat().st_mtime_ns for path in created} == timestamps
+    original.write_text("changed")
+    assert write_output_tree(output_dir, config, stack) == {original: "modified"}
+    # Removing the broker retires its helpers, while the flow and stack config stay intact.
+    local = load_stack_config(_write_stack_config(tmp_path, ""))
+    changes = write_output_tree(output_dir, local, compose_stack(local, _core_export()))
+    assert changes[output_dir / "bridge-ota.py"] == "removed"
+    assert changes[output_dir / "bridge-verify.py"] == "removed"
+    assert original not in changes
 
 
 def test_rendered_commands_quote_paths_with_spaces(
@@ -256,8 +204,8 @@ def test_rendered_commands_quote_paths_with_spaces(
     write_output_tree(output_dir, config, stack)
 
     readme = (output_dir / "README.generated.md").read_text(encoding="utf-8")
-    assert "platformio run -d 'core project'" in readme
-    assert "platformio run -d 'bridge project'" in readme
+    assert "core project/.pio/build/core_panel/firmware.hex" in readme
+    assert "bridge project/.pio/build/bridge_release/firmware.bin" in readme
 
     monkeypatch.chdir(tmp_path)
     command = ["platformio", "run", "-d", str(tmp_path / "bridge project")]
@@ -275,20 +223,18 @@ def test_stack_config_writes_typed_mqtt_ota_command(tmp_path: Path) -> None:
         devices = "lsh_devices.toml"
 
         [mqtt]
-        homie_base_path = "lab/homie/5/"
+        homie_base_path = "lab/5/"
 
-        [deploy.bridge]
-        default_method = "ota"
+        [bridge]
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
-        broker_port = 8883
-        broker_username = "lsh"
-        broker_password_env = "LSH_OTA_PASSWORD"
-        homie_version = "5"
+        [broker]
+        host = "mqtt.lan"
+        port = 8883
+        username = "lsh"
+        password_env = "LSH_OTA_PASSWORD"
         timeout = 180
-        broker_tls_cacert = "certs/ca.pem"
-        broker_tls_insecure = true
+        tls_cacert = "certs/ca.pem"
+        tls_insecure = true
         """,
     )
     config = load_stack_config(config_path)
@@ -298,49 +244,41 @@ def test_stack_config_writes_typed_mqtt_ota_command(tmp_path: Path) -> None:
     write_output_tree(output_dir, config, stack)
 
     bridge_ini = (output_dir / "platformio-bridge.ini").read_text(encoding="utf-8")
-    deploy_plan = json.loads((output_dir / "deploy-plan.json").read_text(encoding="utf-8"))
     generated_readme = (output_dir / "README.generated.md").read_text(encoding="utf-8")
     stack_export = json.loads((output_dir / "lsh-stack-config.json").read_text(encoding="utf-8"))
     ota_script = output_dir / "bridge-ota.py"
     ota_config = output_dir / "bridge-ota.json"
 
-    expected_template = (
-        f"custom_lsh_stack_ota_template = {{python}} {ota_script} --config {ota_config} "
-        "--device-id={device} {firmware}"
-    )
-    expected_command = f"python {ota_script} --config {ota_config} --device-id=panel $SOURCE"
-
+    assert "--device-id={device} {firmware}" in bridge_ini
+    assert "bridge verify --all" in generated_readme
+    assert "broker" not in stack_export
+    assert "deploy" not in stack_export
     assert ota_script.is_file()
     assert ota_config.is_file()
-    ota_script_text = ota_script.read_text(encoding="utf-8")
-    assert 'UPDATER_ENV = "LSH_HOMIE_OTA_UPDATER"' in ota_script_text
-    assert 'Path("scripts") / "homie_ota.py"' in ota_script_text
-    assert "ota_updater.py" not in ota_script_text
-    assert "def _prompt_for_password_env" in ota_script_text
-    assert "def _compatible_paho_available" in ota_script_text
-    assert "def _updater_command" in ota_script_text
-    assert "def _print_wrapper_help" in ota_script_text
-    assert 'root / "bridge" / ".pio" / "libdeps"' in ota_script_text
-    assert "paho-mqtt" in ota_script_text
-    assert "def _help_requested" in ota_script_text
-    assert "def _updater_candidates" in ota_script_text
-    assert "updater = _find_updater_or_none(candidates)" in ota_script_text
-    assert "_find_updater_or_none(explicit)" not in ota_script_text
-    assert "MQTT/OTA password" in ota_script_text
-    assert 'PAHO_REQUIREMENT = "paho-mqtt>=2.1,<3"' in ota_script_text
-    assert '"--no-project"' in ota_script_text
-    assert "subprocess.run(" in ota_script_text
-    help_result = subprocess.run(  # noqa: S603 - generated tmp_path script under test.
-        [sys.executable, str(ota_script), "--help"],
+    updater = tmp_path / "bridge/.pio/libdeps/test/homie-v5/scripts/homie_ota.py"
+    updater.parent.mkdir(parents=True)
+    updater.write_text("import json, sys\nprint(json.dumps(sys.argv[1:]))\nsys.exit(17)\n")
+    args = ["--config", str(ota_config), "--device-id=panel", "dummy.bin"]
+    command = [sys.executable, str(ota_script), *args]
+    # The test updater can only echo its arguments and return a nonzero status.
+    missing = subprocess.run(  # noqa: S603
+        command, cwd=tmp_path, env={}, input="", capture_output=True, text=True, check=False
+    )
+    assert missing.returncode == 2
+    assert "LSH_OTA_PASSWORD" in missing.stderr
+    assert missing.stdout == ""
+    forwarded = subprocess.run(  # noqa: S603
+        command,
         cwd=tmp_path,
-        check=False,
+        env={"LSH_OTA_PASSWORD": "fake"},
+        input="",
         capture_output=True,
         text=True,
+        check=False,
     )
-    assert help_result.returncode == 0
-    assert "Generated LSH bridge OTA wrapper." in help_result.stdout
-    assert "lsh-stack ota DEVICE... (or --all)" in help_result.stdout
-    assert "Could not find" not in help_result.stderr
+    assert forwarded.returncode == 17, forwarded.stderr
+    assert json.loads(forwarded.stdout) == args
+    assert "fake" not in forwarded.stdout + forwarded.stderr
     assert json.loads(ota_config.read_text(encoding="utf-8")) == {
         "schema": "homie-ota-config/v1",
         "broker": {
@@ -351,19 +289,9 @@ def test_stack_config_writes_typed_mqtt_ota_command(tmp_path: Path) -> None:
             "tls_cacert": str(tmp_path / "certs/ca.pem"),
             "tls_insecure": True,
         },
-        "homie": {"base_topic": "lab/homie/5/", "version": "5"},
+        "homie": {"base_topic": "lab/5/", "version": "5"},
         "ota": {"timeout": 180},
     }
-    assert expected_template in bridge_ini
-    assert deploy_plan["bridge"]["panel"]["defaultUploadCommand"] == expected_command
-    assert deploy_plan["bridgeFirmware"]["otaAllCommands"] == [
-        expected_command,
-        expected_command.replace("--device-id=panel", "--device-id=lights"),
-    ]
-    assert " ota panel" in generated_readme
-    assert " ota --all\n" in generated_readme
-    assert stack_export["deploy"]["bridge"]["ota"]["brokerPasswordEnv"] == "LSH_OTA_PASSWORD"
-    assert stack_export["deploy"]["bridge"]["ota"]["baseTopic"] is None
 
 
 def test_generated_ota_wrapper_help_is_offline_and_uv_supplies_paho(tmp_path: Path) -> None:
@@ -374,8 +302,8 @@ def test_generated_ota_wrapper_help_is_offline_and_uv_supplies_paho(tmp_path: Pa
         [core]
         devices = "lsh_devices.toml"
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
+        [broker]
+        host = "mqtt.lan"
         """,
     )
     config = load_stack_config(config_path)
@@ -394,6 +322,8 @@ def test_generated_ota_wrapper_help_is_offline_and_uv_supplies_paho(tmp_path: Pa
     )
     assert help_result.returncode == 0
     assert "Generated LSH bridge OTA wrapper." in help_result.stdout
+    assert "lsh-stack ota DEVICE... (or --all)" in help_result.stdout
+    assert "Could not find" not in help_result.stderr
 
     uv_args = tmp_path / "uv-args.txt"
     fake_uv = tmp_path / "uv"
@@ -406,6 +336,8 @@ def test_generated_ota_wrapper_help_is_offline_and_uv_supplies_paho(tmp_path: Pa
             str(ota_script),
             "--updater",
             str(fake_updater),
+            "--config",
+            str(output_dir / "bridge-ota.json"),
             "--device-id",
             "panel",
             "firmware.bin",
@@ -423,8 +355,9 @@ def test_generated_ota_wrapper_help_is_offline_and_uv_supplies_paho(tmp_path: Pa
         "--with",
         "paho-mqtt>=2.1,<3",
         str(fake_updater),
-        "--device-id",
-        "panel",
+        "--config",
+        str(output_dir / "bridge-ota.json"),
+        "--device-id=panel",
         "firmware.bin",
     ]
 
@@ -442,11 +375,10 @@ def test_generated_readme_uses_zipapp_launcher_for_stack_ota(
         [core]
         devices = "lsh_devices.toml"
 
-        [deploy.bridge]
-        default_method = "ota"
+        [bridge]
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
+        [broker]
+        host = "mqtt.lan"
         """,
     )
     config = load_stack_config(config_path)
@@ -458,7 +390,8 @@ def test_generated_readme_uses_zipapp_launcher_for_stack_ota(
     write_output_tree(output_dir, config, stack)
 
     generated_readme = (output_dir / "README.generated.md").read_text(encoding="utf-8")
-    assert f"/usr/bin/python3 {archive} ota panel" in generated_readme
+    assert "python lsh-stack.pyz bridge verify --all" in generated_readme
+    assert str(archive) not in generated_readme
     assert "lsh-stack ota" not in generated_readme
 
 
@@ -469,7 +402,7 @@ def test_stack_config_generated_readme_hides_ota_when_no_ota_template(
     config_path = _write_stack_config(
         tmp_path,
         """
-        schema_version = 1
+        schema_version = 2
 
         [core]
         devices = "lsh_devices.toml"
@@ -487,26 +420,9 @@ def test_stack_config_generated_readme_hides_ota_when_no_ota_template(
 
     generated_readme = (output_dir / "README.generated.md").read_text(encoding="utf-8")
 
-    assert "OTA custom targets are not generated until" in generated_readme
-    assert "## Regenerate" in generated_readme
-    assert "Commands below are intended to be run from the stack project root." in generated_readme
-    assert "lsh-stack.py generate" in generated_readme
-    assert "lsh-stack.py doctor" in generated_readme
-    assert "lsh-stack.py status" in generated_readme
-    assert "LSH OTA <device>" not in generated_readme
-    assert "bridge-platformio-flags/bridge.txt" in generated_readme
-    assert "platformio-bridge-targets.py" not in generated_readme
-    assert "Developer: Reload Window" not in generated_readme
-    assert "core/platformio.ini" in generated_readme
-    assert "bridge/platformio.ini" in generated_readme
-    assert "bridge_batch" not in generated_readme
-    assert "root `platformio.ini`" not in generated_readme
-    assert f"platformio run -d {tmp_path}" not in generated_readme
-    assert "platformio run -d core -e core_panel" in generated_readme
-    assert "platformio run -d bridge -e bridge" in generated_readme
-    assert "--config generated/system-config.json" in generated_readme
-    assert not (output_dir / "platformio-bridge-targets.py").exists()
-    assert not (output_dir / "platformio-bridge-batch.py").exists()
+    assert "bridge verify" not in generated_readme
+    assert "--stack generated/lsh-stack-config.json" in generated_readme
+    assert not (output_dir / "bridge-ota.py").exists()
 
 
 def test_stack_config_writes_bridge_profiles_custom_ota_and_batch_targets(
@@ -532,13 +448,12 @@ def test_stack_config_writes_bridge_profiles_custom_ota_and_batch_targets(
         extends = "stack_bridge_littlefs"
         default = true
 
-        [deploy.bridge]
-        default_method = "ota"
+        [bridge]
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
-        broker_username = "homie"
-        broker_password_env = "LSH_OTA_PASSWORD"
+        [broker]
+        host = "mqtt.lan"
+        username = "homie"
+        password_env = "LSH_OTA_PASSWORD"
         """,
     )
     config = load_stack_config(config_path)
@@ -548,8 +463,6 @@ def test_stack_config_writes_bridge_profiles_custom_ota_and_batch_targets(
     write_output_tree(output_dir, config, stack)
 
     bridge_ini = (output_dir / "platformio-bridge.ini").read_text(encoding="utf-8")
-    deploy_plan = json.loads((output_dir / "deploy-plan.json").read_text(encoding="utf-8"))
-    targets_script = (output_dir / "platformio-bridge-targets.py").read_text(encoding="utf-8")
 
     assert "[env:bridge_release]" in bridge_ini
     assert "extends = stack_bridge_release" in bridge_ini
@@ -561,64 +474,30 @@ def test_stack_config_writes_bridge_profiles_custom_ota_and_batch_targets(
     assert "custom_lsh_stack_ota_template = {python}" in bridge_ini
     assert "bridge-ota.py --config" in bridge_ini
     assert "custom_lsh_stack_ota_devices =" in bridge_ini
-    assert "[env:bridge_batch]" not in bridge_ini
-    assert "custom_lsh_stack_batch_build_envs =" not in bridge_ini
-    assert "bridge_release" in bridge_ini
-    assert "bridge_littlefs" in bridge_ini
-    assert "env.AddCustomTarget(" in targets_script
-    assert "import sys" in targets_script
-    assert "sys.exit(exit_code)" in targets_script
-    assert "lambda" not in targets_script
-    assert "lsh_build_all" not in targets_script
-    assert 'title=f"LSH OTA {device_id}"' in targets_script
-    assert 'title="LSH OTA All"' in targets_script
-
-    firmware = deploy_plan["bridgeFirmware"]
-    assert firmware["defaultProfile"] == "littlefs"
-    assert firmware["buildEnv"] == "bridge_littlefs"
-    assert firmware["profiles"]["release"]["buildEnv"] == "bridge_release"
-    assert firmware["profiles"]["littlefs"]["otaTargets"]["panel"]["target"] == "lsh_ota_panel"
-    assert deploy_plan["batch"]["buildAllBridgeProfiles"] == [
-        "platformio",
-        "run",
-        "-d",
-        str(tmp_path / "bridge"),
-        "-e",
-        "bridge_release",
-        "-e",
-        "bridge_littlefs",
-    ]
 
 
-def test_stack_config_writes_node_red_gui_setup_guide(tmp_path: Path) -> None:
-    """GUI users get exact values without coupling the generator to Node-RED flows."""
-    config_path = _write_stack_config(
-        tmp_path,
-        """
-        [core]
-        devices = "lsh_devices.toml"
-
-        [node_red]
-        expose_state_context = "global"
-        expose_config_context = "global"
-        """,
-    )
-    config = load_stack_config(config_path)
+def test_node_red_and_existing_nodes_share_one_configuration(tmp_path: Path) -> None:
+    """Check the minimal outputs and the two Node-RED entry points together."""
+    config = load_stack_config(_write_stack_config(tmp_path, '[mqtt]\ncodec = "msgpack"'))
+    output = tmp_path / "generated"
     stack = compose_stack(config, _core_export())
-
-    output_dir = tmp_path / "generated"
-    write_output_tree(output_dir, config, stack)
-
-    guide = (output_dir / "node-red-setup.md").read_text(encoding="utf-8")
-
-    assert "`exposeStateContext` | `global`" in guide
-    assert "`exposeConfigContext` | `global`" in guide
-    assert "LSH Base Path" in guide
-    assert "Lsh Base Path" not in guide
-    assert "`protocol` | `msgpack`" in guide
-    assert "Paste this into the `System Config JSON` field" in guide
-    assert '"devices"' in guide
-    assert (output_dir / "node-red-flow.json").is_file()
+    write_output_tree(output, config, stack)
+    assert {p.name for p in output.iterdir()} == {
+        "lsh-stack-config.json",
+        "node-red-flow.json",
+        "README.generated.md",
+        "platformio-core.ini",
+        "platformio-core-targets.py",
+        "platformio-bridge.ini",
+    }
+    flow = json.loads((output / "node-red-flow.json").read_text())
+    node = next(n for n in flow if n["type"] == "lsh-logic")
+    assert node["protocol"] == "msgpack"
+    assert json.loads(node["systemConfigJson"]) == stack["coordinator"]["systemConfig"]
+    assert stack["nodeRed"]["lshLogic"].items() <= node.items()
+    guide = (output / "README.generated.md").read_text(encoding="utf-8")
+    assert "Import Stack Config" in guide
+    assert "Apply import" in guide
 
 
 @pytest.mark.parametrize("inherited", [False, True], ids=["add-core-hook", "inherit-core-hook"])
@@ -682,6 +561,7 @@ def test_stack_config_uses_environment_core_tool_for_platformio_script(
     core_project = tmp_path / "core"
     core_project.mkdir()
     (core_project / "platformio.ini").write_text(
+        "[platformio]\nextra_configs = ../generated/platformio-core.ini\n"
         "[common_release]\nframework = arduino\n",
         encoding="utf-8",
     )
@@ -765,7 +645,6 @@ def test_stack_config_writes_core_profiles_for_each_device(tmp_path: Path) -> No
     write_output_tree(output_dir, config, stack)
 
     core_ini = (output_dir / "platformio-core.ini").read_text(encoding="utf-8")
-    deploy_plan = json.loads((output_dir / "deploy-plan.json").read_text(encoding="utf-8"))
 
     assert "[env:core_panel]" in core_ini
     assert "extends = common_release" in core_ini
@@ -773,26 +652,6 @@ def test_stack_config_writes_core_profiles_for_each_device(tmp_path: Path) -> No
     assert "extends = common_debug" in core_ini
     assert "[env:core_lights]" in core_ini
     assert "[env:core_lights_debug]" in core_ini
-    assert deploy_plan["coreProfiles"] == [
-        {"name": "release", "baseEnv": "common_release", "default": True},
-        {"name": "debug", "baseEnv": "common_debug", "default": False},
-    ]
-    assert deploy_plan["core"]["panel"]["env"] == "core_panel"
-    assert deploy_plan["core"]["panel"]["profiles"]["debug"]["env"] == "core_panel_debug"
-    assert deploy_plan["batch"]["buildAllCoreProfiles"] == [
-        "platformio",
-        "run",
-        "-d",
-        str(tmp_path / "core"),
-        "-e",
-        "core_panel",
-        "-e",
-        "core_panel_debug",
-        "-e",
-        "core_lights",
-        "-e",
-        "core_lights_debug",
-    ]
 
 
 def test_stack_config_preserves_symlinked_core_config_paths(tmp_path: Path) -> None:
@@ -829,47 +688,6 @@ def test_stack_config_preserves_symlinked_core_config_paths(tmp_path: Path) -> N
     assert str(real_devices) not in core_ini
 
 
-def test_stack_config_can_prepend_system_tools_for_core_builds(tmp_path: Path) -> None:
-    """Only the toolchain helper needs to run before inherited project scripts."""
-    project = tmp_path / "core"
-    project.mkdir()
-    (project / "platformio.ini").write_text(
-        "[env:release]\nextra_scripts = pre:board_setup.py\n", encoding="utf-8"
-    )
-    config_path = _write_stack_config(
-        tmp_path,
-        """
-        [core]
-        devices = "lsh_devices.toml"
-
-        [platformio]
-        core_project = "core"
-        core_prefer_system_tools = true
-        core_extra_script = "core/custom-platformio-core-system-tools.py"
-        """,
-    )
-    config = load_stack_config(config_path)
-    stack = compose_stack(config, _starter_core_export())
-
-    output_dir = tmp_path / "generated"
-    write_output_tree(output_dir, config, stack)
-
-    helper = output_dir / "platformio-core-system-tools.py"
-    core_ini = (output_dir / "platformio-core.ini").read_text(encoding="utf-8")
-    helper_text = helper.read_text(encoding="utf-8")
-
-    assert helper.is_file()
-    assert (
-        "extra_scripts =\n"
-        "    pre:../generated/platformio-core-system-tools.py\n"
-        "    ${env:release.extra_scripts}\n"
-        "    pre:custom-platformio-core-system-tools.py\n"
-        "    post:../generated/platformio-core-targets.py\n"
-    ) in core_ini
-    assert "LSH_PLATFORMIO_SYSTEM_TOOL_DIRS" in helper_text
-    compile(helper_text, str(helper), "exec")
-
-
 def test_stack_config_rejects_duplicate_core_profiles(tmp_path: Path) -> None:
     """Core profile names are env suffixes and must stay unique."""
     config_path = _write_stack_config(
@@ -893,7 +711,7 @@ def test_stack_config_rejects_duplicate_core_profiles(tmp_path: Path) -> None:
 
 
 def test_stack_config_requires_explicit_platformio_profiles(tmp_path: Path) -> None:
-    """The stack file has one supported profile model: explicit defaults."""
+    """Custom profiles must identify a default. Templates already have one."""
     missing_platformio = tmp_path / "missing-platformio.toml"
     missing_platformio.write_text(
         """
@@ -922,8 +740,8 @@ def test_stack_config_requires_explicit_platformio_profiles(tmp_path: Path) -> N
         encoding="utf-8",
     )
 
-    with pytest.raises(StackConfigError, match="platformio table is required"):
-        load_stack_config(missing_platformio)
+    defaults = load_stack_config(missing_platformio)
+    assert [p.name for p in defaults.platformio.bridge_profiles] == ["release", "debug"]
     with pytest.raises(StackConfigError, match=r"exactly one platformio\.core_profiles"):
         load_stack_config(missing_default)
 
@@ -938,15 +756,16 @@ def test_stack_config_applies_bridge_define_overrides_without_duplicate_flags(
         [core]
         devices = "lsh_devices.toml"
 
-        [bridge.defaults.defines]
+        [mqtt]
+        codec = "json"
+
+        [bridge]
+        rx_pin = 16
+        tx_pin = 17
+        build_flags = ["-Wall"]
+        [bridge.defines]
         CONFIG_MAX_ACTUATORS = "8U"
-        CONFIG_MSG_PACK_MQTT = false
-        CONFIG_ARDCOM_SERIAL_RX_PIN = "16U"
-
         LSH_DEBUG = true
-
-        [bridge.defaults.build_flags]
-        append = ["-Wall"]
         """,
     )
 
@@ -974,7 +793,9 @@ def test_stack_config_rejects_bridge_device_build_override_section(tmp_path: Pat
         """,
     )
 
-    with pytest.raises(StackConfigError, match="bridge contains unknown keys: devices"):
+    with pytest.raises(
+        StackConfigError, match=r"bridge\.devices\.panel contains unknown keys: defines"
+    ):
         load_stack_config(config_path)
 
 
@@ -1027,20 +848,20 @@ def test_stack_config_rejects_homie_firmware_version_as_stack_option(
         [core]
         devices = "lsh_devices.toml"
 
-        [bridge.defaults.defines]
+        [bridge.defines]
         CONFIG_HOMIE_FIRMWARE_VERSION = '\\"custom\\"'
         """,
     )
 
-    with pytest.raises(StackConfigError, match="follows the bridge firmware"):
-        load_stack_config(config_path)
+    with pytest.raises(StackConfigError, match="CONFIG_HOMIE_FIRMWARE_VERSION"):
+        compose_stack(load_stack_config(config_path), _core_export())
 
 
 def test_lsh_stack_new_creates_personal_project_shape(tmp_path: Path) -> None:
-    """A new user gets source files, disposable output dir and persistent overrides."""
+    """A new user gets a buildable Core and an ESP32 project awaiting setup."""
     project = tmp_path / "my-lsh-installation"
 
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
 
     assert (project / "README.md").is_file()
     assert (project / "lsh_stack.toml").is_file()
@@ -1048,45 +869,30 @@ def test_lsh_stack_new_creates_personal_project_shape(tmp_path: Path) -> None:
     assert (project / "core" / "platformio.ini").is_file()
     assert (project / "bridge" / "platformio.ini").is_file()
     assert (project / "generated").is_dir()
-    assert (project / "overrides" / "README.md").is_file()
     assert (project / "core" / "src" / "main.cpp").is_file()
     assert (project / "bridge" / "src" / "main.cpp").is_file()
     assert (project / "core" / "scripts" / "lsh_core_bootstrap.py").is_file()
     assert (project / "generated" / "platformio-core.ini").is_file()
-    assert (project / "generated" / "platformio-bridge.ini").is_file()
+    assert not (project / "generated" / "platformio-bridge.ini").is_file()
 
     bootstrap_core = (project / "generated" / "platformio-core.ini").read_text(encoding="utf-8")
-    assert "extra_scripts = pre:scripts/lsh_core_bootstrap.py" in bootstrap_core
+    assert "pre:scripts/lsh_core_bootstrap.py" in bootstrap_core
     core_platformio = (project / "core" / "platformio.ini").read_text(encoding="utf-8")
-    assert "Optional stack overlay" in core_platformio
-    assert "[env:core_panel]" in core_platformio
+    assert "extra_configs = ../generated/platformio-core.ini" in core_platformio
+    assert "[env:core_panel]" in bootstrap_core
+    assert "[env:core_panel]" not in core_platformio
     bridge_platformio = (project / "bridge" / "platformio.ini").read_text(encoding="utf-8")
-    assert "Optional stack overlay" in bridge_platformio
-    assert "[lsh_bridge_standalone_contract]" in bridge_platformio
-    assert "default_envs = bridge_littlefs" in bridge_platformio
-    assert "[env:bridge_littlefs]" in bridge_platformio
-    assert "[env:bridge]\n" not in bridge_platformio
-
-    stack_toml = (project / "lsh_stack.toml").read_text(encoding="utf-8")
-    assert 'devices = "core/lsh_devices.toml"' in stack_toml
-    assert 'core_project = "core"' in stack_toml
-    assert 'bridge_project = "bridge"' in stack_toml
-    assert load_stack_config(project / "lsh_stack.toml").node_red.expose_state_context == "global"
-    assert load_stack_config(project / "lsh_stack.toml").node_red.expose_config_context == "global"
-    assert 'name = "littlefs_debug"' in stack_toml
-    assert 'name = "littlefs_migration_debug"' in stack_toml
-    assert '# source = "panel.wall_button"' in stack_toml
-    assert '# actors = [{ device = "panel", actuators = ["light"] }]' in stack_toml
-    assert "logic_button" not in stack_toml
-
-    readme = (project / "README.md").read_text(encoding="utf-8")
-    assert "lsh-stack.py generate" in readme
-    assert "lsh-stack.py status" in readme
-    assert "Use the doctor" in readme
-    assert "without compiling firmware" in readme
-    assert "uv run" not in readme
-    devices_toml = (project / "core" / "lsh_devices.toml").read_text(encoding="utf-8")
-    assert '# long = { network = true, fallback = "do_nothing" }' in devices_toml
+    assert "extra_configs = ../generated/platformio-bridge.ini" in bridge_platformio
+    assert "[env:" not in bridge_platformio
+    config = load_stack_config(project / "lsh_stack.toml")
+    assert config.platformio.core_project == project / "core"
+    assert config.platformio.bridge_project == project / "bridge"
+    assert config.core.devices == project / "core/lsh_devices.toml"
+    assert config.node_red.expose_state_context == "global"
+    assert config.node_red.expose_config_context == "global"
+    profiles = {profile.name for profile in config.platformio.bridge_profiles}
+    assert profiles == {"release", "debug"}
+    assert not config.network_clicks
 
 
 def test_lsh_stack_new_reports_existing_files_on_separate_lines(
@@ -1095,22 +901,21 @@ def test_lsh_stack_new_reports_existing_files_on_separate_lines(
 ) -> None:
     """Existing starter conflicts stay readable when many files already exist."""
     project = tmp_path / "my-lsh-installation"
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
     capsys.readouterr()
 
-    assert cli.main(["new", str(project)]) == 2
+    assert cli.main(["new", str(project), "--bridge"]) == 2
 
     error = capsys.readouterr().err
-    assert "starter files already exist:" in error
-    assert f"- {project / 'README.md'}" in error
-    assert "Pass --force to overwrite them." in error
+    assert "already exists" in error
+    assert "--force" not in error
 
 
 def test_lsh_stack_new_core_creates_standalone_core_project(tmp_path: Path) -> None:
     """Core-only adopters can start without bridge, MQTT or Node-RED files."""
     project = tmp_path / "my-lsh-core"
 
-    assert cli.main(["new-core", str(project)]) == 0
+    assert cli.main(["new", str(project), "--core"]) == 0
 
     assert (project / "README.md").is_file()
     assert (project / "lsh_devices.toml").is_file()
@@ -1123,13 +928,12 @@ def test_lsh_stack_new_core_creates_standalone_core_project(tmp_path: Path) -> N
 
     platformio_ini = (project / "platformio.ini").read_text(encoding="utf-8")
     assert "extra_configs = generated/platformio-core.ini" in platformio_ini
-    assert f"labodj/lsh-core @ ^{CORE_BASELINE}" in platformio_ini
-    assert "[env:core_panel]" in platformio_ini
-
+    assert f"labodj/lsh-core @ {CORE_BASELINE}" in platformio_ini
     readme = (project / "README.md").read_text(encoding="utf-8")
-    assert "platformio run -e core_panel" in readme
-    assert "lsh-stack setup" not in readme
-    assert "point `[core].devices`" in readme
+    assert "core list" in readme
+    assert "panel" not in readme
+    assert "bridge add --dry-run" in readme
+    assert "lsh_devices.lock.toml" in readme
 
 
 def test_core_bootstrap_follows_platformio_symlink_dependency(tmp_path: Path) -> None:
@@ -1159,7 +963,7 @@ def test_core_bootstrap_follows_platformio_symlink_dependency(tmp_path: Path) ->
     assert namespace["bootstrap_hook_ran"] is True
 
 
-@pytest.mark.parametrize("command", ["new", "new-core"])
+@pytest.mark.parametrize("command", ["--bridge", "--core"])
 def test_lsh_stack_new_commands_reject_legacy_toml_targets(
     tmp_path: Path,
     command: str,
@@ -1168,7 +972,7 @@ def test_lsh_stack_new_commands_reject_legacy_toml_targets(
     """Starter commands only accept project directories, not historical TOML targets."""
     target = tmp_path / "lsh_stack.toml"
 
-    assert cli.main([command, str(target)]) == 2
+    assert cli.main(["new", str(target), command]) == 2
 
     captured = capsys.readouterr()
     assert "creates a project directory" in captured.err
@@ -1182,58 +986,36 @@ def test_lsh_stack_setup_bootstraps_core_and_generates(
 ) -> None:
     """A fresh project has one simple setup command for the normal first run."""
     project = tmp_path / "fresh-installation"
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
 
-    config = load_stack_config(project / "lsh_stack.toml")
-    stack = compose_stack(config, _core_export())
-    compose_calls = 0
+    commands: list[list[str]] = []
 
-    def fake_compose(_path: Path) -> tuple[StackConfig, JsonObject]:
-        nonlocal compose_calls
-        compose_calls += 1
-        return config, stack
-
-    run_commands: list[list[str]] = []
-    build_commands: list[list[str]] = []
-
-    def fake_run(
-        command: list[str],
-        *,
-        check: bool = False,
-        capture_output: bool = False,
-        text: bool = False,
-    ) -> SimpleNamespace:
-        assert not check
-        assert not capture_output
-        assert not text
-        assert not (project / "generated" / "platformio-core.ini").exists()
-        run_commands.append(command)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
-
-    def fake_build(
-        command: list[str],
-        *,
-        dry_run: bool,
-        env: dict[str, str] | None = None,
-    ) -> int:
+    def simulate_pio(command: list[str], *, dry_run: bool) -> int:
         assert not dry_run
-        assert env is None
-        build_commands.append(command)
+        commands.append(command)
+        if command[1:3] == ["pkg", "install"]:
+            assert (
+                "default_envs = core_panel"
+                in (project / "generated/platformio-core.ini").read_text()
+            )
+            tool = (
+                project
+                / "core/.pio/libdeps/core_panel/lsh-core/tools/generate_lsh_static_config.py"
+            )
+            tool.parent.mkdir(parents=True)
+            tool.write_text(f"print({json.dumps(_core_export())!r})", encoding="utf-8")
         return 0
 
-    monkeypatch.setattr(cli, "_compose", fake_compose)
-    monkeypatch.setattr(cli, "run_or_print", fake_build)
+    monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["platformio"])
-    monkeypatch.setattr("lsh_stack_config.cli_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr(cli_runtime, "run_or_print", simulate_pio)
+    monkeypatch.setattr(cli, "run_or_print", simulate_pio)
     monkeypatch.chdir(project)
 
     assert cli.main(["setup"]) == 0
 
-    assert compose_calls == 1
-    assert run_commands == [
-        ["platformio", "pkg", "install", "-d", str(project / "core"), "-e", "core_panel"]
-    ]
-    assert build_commands == [
+    assert commands == [
+        ["platformio", "pkg", "install", "-d", str(project / "core"), "-e", "core_panel"],
         [
             "platformio",
             "run",
@@ -1244,7 +1026,7 @@ def test_lsh_stack_setup_bootstraps_core_and_generates(
             "-e",
             "core_lights",
         ],
-        ["platformio", "run", "-d", str(project / "bridge"), "-e", "bridge_littlefs"],
+        ["platformio", "run", "-d", str(project / "bridge"), "-e", "bridge_release"],
     ]
     assert (project / "generated" / "README.generated.md").is_file()
     output = capsys.readouterr().out
@@ -1304,7 +1086,7 @@ def test_lsh_stack_setup_without_platformio_prints_actionable_recovery(
     monkeypatch.setattr(sys, "executable", "/usr/bin/python3")
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: None)
 
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
     capsys.readouterr()
     monkeypatch.chdir(project)
 
@@ -1318,6 +1100,33 @@ def test_lsh_stack_setup_without_platformio_prints_actionable_recovery(
     assert (project / "generated/platformio-core.ini").is_file()
 
 
+@pytest.mark.parametrize("starter", ["--bridge", "--core"])
+def test_setup_does_not_repeat_an_incomplete_install(
+    starter: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Report missing files after pkg install without retrying the same download."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
+    assert cli.main(["new", "house", starter]) == 0
+    monkeypatch.chdir("house")
+    calls = []
+
+    def record(command: list[str], **_kwargs: object) -> SimpleNamespace:
+        calls.append(command)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["pio"])
+    monkeypatch.setattr(subprocess, "run", record)
+    assert cli.main(["setup"]) == 2
+    assert [cmd[:3] for cmd in calls] == [["pio", "pkg", "install"]]
+    captured = capsys.readouterr()
+    assert "generator installed" not in captured.out
+    assert "lib_deps" in captured.err
+
+
 def test_lsh_stack_setup_bootstrap_failure_ends_with_recovery_hint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -1325,16 +1134,11 @@ def test_lsh_stack_setup_bootstrap_failure_ends_with_recovery_hint(
 ) -> None:
     """PlatformIO failures should end with a clear next action, not only raw logs."""
     project = tmp_path / "fresh-installation"
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
     capsys.readouterr()
 
-    def fake_run(
-        command: list[str],
-        *,
-        check: bool = False,
-        capture_output: bool = False,
-        text: bool = False,
-    ) -> SimpleNamespace:
+    def fake_run(command: list[str], *, dry_run: bool) -> int:
+        assert not dry_run
         assert command == [
             "platformio",
             "pkg",
@@ -1344,15 +1148,13 @@ def test_lsh_stack_setup_bootstrap_failure_ends_with_recovery_hint(
             "-e",
             "core_panel",
         ]
-        assert not check
-        assert not capture_output
-        assert not text
         sys.stdout.write("platformio stdout\n")
         sys.stderr.write("tool failed\n")
-        return SimpleNamespace(returncode=1, stdout="platformio stdout\n", stderr="tool failed\n")
+        return 1
 
+    monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["platformio"])
-    monkeypatch.setattr("lsh_stack_config.cli_runtime.subprocess.run", fake_run)
+    monkeypatch.setattr(cli_runtime, "run_or_print", fake_run)
     monkeypatch.chdir(project)
 
     assert cli.main(["setup"]) == 1
@@ -1410,12 +1212,10 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
         """,
         encoding="utf-8",
     )
-    config = load_stack_config(config_path)
-    stack = compose_stack(config, _starter_core_export())
-
-    monkeypatch.setattr(cli, "_should_bootstrap_core_project", lambda _config: False)
-    monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
-    monkeypatch.setattr(cli, "_build_stack_firmware", lambda _config, _stack: 0)
+    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["pio"])
+    monkeypatch.setattr(cli.standalone, "prepare_generator", lambda *_: 0)
+    monkeypatch.setattr(cli, "load_core_export", lambda _: _starter_core_export())
+    monkeypatch.setattr(cli, "run_or_print", lambda *_a, **_kw: 0)
     monkeypatch.chdir(stack_project)
 
     assert cli.main(["setup"]) == 0
@@ -1425,12 +1225,11 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     assert (core_project / "src" / "main.cpp").is_file()
     assert (core_project / "include" / "lsh_etl_profile_override.h").is_file()
     bridge_ini = (tmp_path / "lsh-bridge-personal" / "platformio.ini").read_text(encoding="utf-8")
-    assert "version = 8" in bridge_ini
-    assert "ESP32Async/AsyncTCP @ ^3.5.0" in bridge_ini
-    assert "labodj/homie-v5 @ ^4.1.8" in bridge_ini
-    assert "labodj/lsh-bridge @ ^1.9.10" in bridge_ini
+    assert "/download/61.04.00/platform-espressif32.zip" in bridge_ini
+    assert "ESP32Async/AsyncTCP @ 3.6.1" in bridge_ini
+    assert "labodj/homie-v5 @ 4.2.0" in bridge_ini
+    assert "labodj/lsh-bridge @ 2.0.0" in bridge_ini
     assert (tmp_path / "lsh-bridge-personal" / "src" / "main.cpp").is_file()
-    assert (stack_project / "overrides" / "README.md").is_file()
     generated_readme = (stack_project / "generated" / "README.generated.md").read_text(
         encoding="utf-8"
     )
@@ -1445,7 +1244,9 @@ def test_lsh_stack_setup_materializes_missing_etl_header_for_existing_core_proje
     """Changing core TOML features should still create the optional ETL header."""
     core_project = tmp_path / "core"
     core_project.mkdir()
-    (core_project / "platformio.ini").write_text("[platformio]\n", encoding="utf-8")
+    (core_project / "platformio.ini").write_text(
+        "[platformio]\nextra_configs = ../generated/platformio-core.ini\n", encoding="utf-8"
+    )
     devices_path = core_project / "lsh_devices.toml"
     devices_path.write_text(
         """
@@ -1490,10 +1291,10 @@ def test_lsh_stack_ota_builds_and_updates_selected_devices(
         [platformio]
         bridge_project = "bridge"
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
-        broker_username = "homie"
-        broker_password_env = "LSH_OTA_PASSWORD"
+        [broker]
+        host = "mqtt.lan"
+        username = "homie"
+        password_env = "LSH_OTA_PASSWORD"
         """,
     )
     config = load_stack_config(config_path)
@@ -1570,10 +1371,10 @@ def test_lsh_stack_ota_checks_password_before_building(
         [platformio]
         bridge_project = "bridge"
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
-        broker_username = "homie"
-        broker_password_env = "LSH_OTA_PASSWORD"
+        [broker]
+        host = "mqtt.lan"
+        username = "homie"
+        password_env = "LSH_OTA_PASSWORD"
         """,
     )
     config = load_stack_config(config_path)
@@ -1611,10 +1412,10 @@ def test_lsh_stack_ota_dry_run_does_not_require_platformio(
         [platformio]
         bridge_project = "bridge"
 
-        [deploy.bridge.ota]
-        broker_host = "mqtt.lan"
-        broker_username = "homie"
-        broker_password_env = "LSH_OTA_PASSWORD"
+        [broker]
+        host = "mqtt.lan"
+        username = "homie"
+        password_env = "LSH_OTA_PASSWORD"
         """,
     )
     config = load_stack_config(config_path)
@@ -1643,7 +1444,7 @@ def test_lsh_stack_new_supports_documented_first_use_without_sibling_repos(
         pytest.skip("PlatformIO is required for the first-use bootstrap smoke test.")
 
     project = tmp_path / "fresh-installation"
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
 
     core_config = subprocess.run(  # noqa: S603 - executable comes from shutil.which in test env.
         [platformio, "project", "config"],
@@ -1656,18 +1457,6 @@ def test_lsh_stack_new_supports_documented_first_use_without_sibling_repos(
     assert "env:core_panel" in core_config.stdout
     assert "ProjectEnvsNotAvailableError" not in core_config.stderr
 
-    bridge_config = subprocess.run(  # noqa: S603 - executable comes from shutil.which in test env.
-        [platformio, "project", "config"],
-        cwd=project / "bridge",
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert bridge_config.returncode == 0, bridge_config.stderr + bridge_config.stdout
-    assert "env:bridge_littlefs" in bridge_config.stdout
-    assert "env:bridge\n" not in bridge_config.stdout
-    assert "ProjectEnvsNotAvailableError" not in bridge_config.stderr
-
     core_tool = project / "core" / ".pio" / "libdeps" / "core_panel" / "lsh-core" / "tools"
     core_tool.mkdir(parents=True)
     (core_tool / "generate_lsh_static_config.py").write_text(
@@ -1678,17 +1467,24 @@ def test_lsh_stack_new_supports_documented_first_use_without_sibling_repos(
     monkeypatch.chdir(project)
     assert cli.main(["generate"]) == 0
 
+    bridge_config = subprocess.run(  # noqa: S603 - executable comes from shutil.which in test env.
+        [platformio, "project", "config"],
+        cwd=project / "bridge",
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert bridge_config.returncode == 0, bridge_config.stderr + bridge_config.stdout
+    assert "env:bridge_release" in bridge_config.stdout
+    assert "env:bridge\n" not in bridge_config.stdout
+    assert "ProjectEnvsNotAvailableError" not in bridge_config.stderr
+
     generated_core = (project / "generated" / "platformio-core.ini").read_text(encoding="utf-8")
     assert "extra_scripts =\n    pre:scripts/lsh_core_bootstrap.py" in generated_core
     assert "post:../generated/platformio-core-targets.py" in generated_core
     assert "custom_lsh_config = lsh_devices.toml" in generated_core
     generated_bridge = (project / "generated" / "platformio-bridge.ini").read_text(encoding="utf-8")
-    assert "[env:bridge_littlefs_debug]" in generated_bridge
-    assert "[env:bridge_littlefs_migration_debug]" in generated_bridge
-    generated_readme = (project / "generated" / "README.generated.md").read_text(encoding="utf-8")
-    assert "OTA custom targets are not generated until" in generated_readme
-    assert "LSH OTA <device>" not in generated_readme
-    assert "bridge_batch" not in generated_readme
+    assert "[env:bridge_debug]" in generated_bridge
 
 
 def test_lsh_stack_explain_reports_one_device(
@@ -1697,6 +1493,7 @@ def test_lsh_stack_explain_reports_one_device(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The explain command shows the generated firmware and runtime contract."""
+    _local_controllers(tmp_path, monkeypatch)
     config_path = _write_stack_config(tmp_path, "[core]\ndevices = 'lsh_devices.toml'\n")
     config = load_stack_config(config_path)
     stack = compose_stack(config, _core_export())
@@ -1707,7 +1504,7 @@ def test_lsh_stack_explain_reports_one_device(
     capsys.readouterr()
 
     monkeypatch.chdir(tmp_path)
-    assert cli.main(["explain", "panel"]) == 0
+    assert cli.main(["explain", "panel", "--verbose"]) == 0
 
     output = capsys.readouterr().out
     assert "controller TOML: lsh_devices.toml" in output
@@ -1723,11 +1520,14 @@ def test_lsh_stack_doctor_does_not_warn_for_separate_platformio_projects(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """A stack-only repo should not be told to create a local PlatformIO project."""
+    monkeypatch.setattr("lsh_stack_config.status.core_file_problems", lambda _: [])
     (tmp_path / "lsh-core-personal").mkdir()
     (tmp_path / "lsh-core-personal" / "platformio.ini").write_text(
         """
         [platformio]
         extra_configs = ../generated/platformio-core.ini
+        [common_release]
+        [common_debug]
         """,
         encoding="utf-8",
     )
@@ -1736,6 +1536,8 @@ def test_lsh_stack_doctor_does_not_warn_for_separate_platformio_projects(
         """
         [platformio]
         extra_configs = ../generated/platformio-bridge.ini
+        [lsh_bridge_release]
+        [lsh_bridge_debug]
         """,
         encoding="utf-8",
     )
@@ -1776,9 +1578,17 @@ def test_lsh_stack_doctor_warns_when_platformio_does_not_include_generated_fragm
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Doctor catches scaffold drift without mutating user-owned PlatformIO files."""
+    monkeypatch.setattr("lsh_stack_config.status.core_file_problems", lambda _: [])
     project = tmp_path / "install"
-    assert cli.main(["new", str(project)]) == 0
-    (project / "core" / "platformio.ini").write_text("[platformio]\n", encoding="utf-8")
+    assert cli.main(["new", str(project), "--bridge"]) == 0
+    with (project / "lsh_stack.toml").open("a") as file:
+        file.write(
+            '\n[[platformio.core_profiles]]\nname = "release"\n'
+            'extends = "common_release"\ndefault = true\n'
+        )
+    (project / "core" / "platformio.ini").write_text(
+        "[platformio]\n[common_release]\n", encoding="utf-8"
+    )
 
     config = load_stack_config(project / "lsh_stack.toml")
     stack = compose_stack(config, _starter_core_export())
@@ -1800,11 +1610,11 @@ def test_lsh_stack_doctor_uses_project_relative_missing_file_paths(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Doctor output should stay readable from the project root."""
+    monkeypatch.setattr("lsh_stack_config.status.core_file_problems", lambda _: [])
     project = tmp_path / "install"
-    assert cli.main(["new", str(project)]) == 0
+    assert cli.main(["new", str(project), "--bridge"]) == 0
     capsys.readouterr()
     (project / "generated" / "platformio-core.ini").unlink()
-    (project / "generated" / "platformio-bridge.ini").unlink()
 
     config = load_stack_config(project / "lsh_stack.toml")
     stack = compose_stack(config, _starter_core_export())
@@ -1816,6 +1626,9 @@ def test_lsh_stack_doctor_uses_project_relative_missing_file_paths(
     output = capsys.readouterr().out
     assert "missing or unreadable generated/platformio-core.ini" in output
     assert "missing or unreadable generated/platformio-bridge.ini" in output
+    assert "check --generated" in output
+    assert "setup" in output
+    assert "node-red-flow.json" not in output
     assert str(tmp_path) not in output
 
 
@@ -1963,8 +1776,13 @@ def test_stack_config_rejects_unsupported_transport_mode(tmp_path: Path) -> None
         """,
     )
 
-    with pytest.raises(StackConfigError, match=r"transport\.mode must be one of: serial_bridge"):
+    with pytest.raises(StackConfigError, match=r"unknown keys: transport"):
         load_stack_config(config_path)
+
+
+def _local_controllers(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (root / "lsh_devices.toml").write_text("[devices.panel]\n[devices.lights]\n")
+    monkeypatch.setattr("lsh_stack_config.core_export.core_tool_candidate", lambda *_: (None, ""))
 
 
 @pytest.mark.parametrize(
@@ -2002,10 +1820,8 @@ def test_core_commands_use_shared_plan(
         extends = "common_debug"
     """,
     )
-    config = load_stack_config(config_path)
-    stack = compose_stack(config, _core_export())
+    _local_controllers(tmp_path, monkeypatch)
     commands = []
-    monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
     monkeypatch.setattr(
         cli_runtime, "platformio_invocation", lambda: [sys.executable, "-m", "platformio"]
     )
@@ -2021,7 +1837,8 @@ def test_core_commands_use_shared_plan(
     assert commands == [
         [sys.executable, "-m", "platformio", "run", "-d", str(tmp_path / "core project"), *expected]
     ]
-    assert (tmp_path / "generated" / "deploy-plan.json").is_file()
+    assert (tmp_path / "generated/platformio-core.ini").is_file()
+    assert not (tmp_path / "generated/deploy-plan.json").exists()
 
 
 @pytest.mark.parametrize(
@@ -2044,10 +1861,7 @@ def test_core_selection_errors_have_no_side_effects(
 ) -> None:
     """Unsafe or ambiguous selections are rejected before writes or PlatformIO calls."""
     config_path = _write_stack_config(tmp_path, '[core]\ndevices = "lsh_devices.toml"\n')
-    config = load_stack_config(config_path)
-    monkeypatch.setattr(
-        cli, "_compose", lambda _path: (config, compose_stack(config, _core_export()))
-    )
+    _local_controllers(tmp_path, monkeypatch)
     monkeypatch.setattr(
         cli_runtime, "platformio_invocation", lambda: pytest.fail("unexpected probe")
     )
@@ -2070,6 +1884,7 @@ def test_inspection_does_not_write_or_probe(
     command: list[str],
 ) -> None:
     """Dry runs and listing work without generated files, credentials or PlatformIO."""
+    _local_controllers(tmp_path, monkeypatch)
     config_path = _write_stack_config(
         tmp_path,
         """
@@ -2084,9 +1899,10 @@ def test_inspection_does_not_write_or_probe(
         [[platformio.bridge_profiles]]
         name = "debug"
         extends = "common_debug"
-        [deploy.bridge.ota]
-        broker_username = "test-user"
-        broker_password_env = "UNSET_TEST_PASSWORD"
+        [broker]
+        host = "localhost"
+        username = "test-user"
+        password_env = "UNSET_TEST_PASSWORD"
     """,
     )
     config = load_stack_config(config_path)
@@ -2107,103 +1923,19 @@ def test_inspection_does_not_write_or_probe(
         assert "bridge_debug/firmware.bin" in capsys.readouterr().out
 
 
-def test_development_switch_preserves_pins_and_refuses_foreign_files(tmp_path: Path) -> None:
-    """Both directions work independently of a local generator and never replace custom files."""
-    installation = tmp_path / "home with spaces"
-    scaffold.write_starter(installation, force=False)
-    config = load_stack_config(installation / "lsh_stack.toml")
-    repositories = tmp_path / "repos"
-    for name in ("lsh-core", "lsh-bridge", "homie-esp8266"):
-        repository = repositories / name
-        repository.mkdir(parents=True)
-        (repository / "library.json").write_text("{}")
-    tool = repositories / "lsh-core" / "tools" / "generate_lsh_static_config.py"
-    tool.parent.mkdir()
-    tool.touch()
-    core = installation / "core"
-    bridge = installation / "bridge"
-    original = {project: (project / "platformio.ini").read_bytes() for project in (core, bridge)}
-    for project in (core, bridge):
-        (project / ".pio").mkdir()
-    assert switch_dependencies(config, repositories, local=True) == tool
-    assert development_status(config) == 0
-    for project in (core, bridge):
-        assert not (project / ".pio").exists()
-        assert (project / "platformio.ini").read_bytes() == original[project]
-    assert "controllino-plc/CONTROLLINO" in (core / "platformio.local.ini").read_text()
-    assert "ESP32Async/AsyncTCP @ ^3.5.0" in (bridge / "platformio.local.ini").read_text()
-    local_dependencies = (bridge / "platformio.local.ini").read_text()
-    assert local_dependencies.index("lsh-bridge=symlink://") < local_dependencies.index(
-        "homie-v5=symlink://"
-    )
-    # Repeating the same switch preserves an already-correct build cache.
-    (core / ".pio").mkdir()
-    switch_dependencies(config, repositories, local=True)
-    assert (core / ".pio").is_dir()
-    assert switch_dependencies(config, tmp_path / "missing-repos", local=False) is None
-    assert not (core / ".pio").exists()
-    assert development_status(config) == 0
-    custom = bridge / "platformio.local.ini"
-    custom.write_text("; My custom overrides\n")
-    with pytest.raises(StackConfigError, match="custom override left untouched"):
-        switch_dependencies(config, repositories, local=True)
-    assert not (core / "platformio.local.ini").exists()
-    assert custom.read_text() == "; My custom overrides\n"
-
-
-def test_development_switch_validates_before_changes(tmp_path: Path) -> None:
-    """Missing repositories and linked caches cannot cause a partial mode switch or deletion."""
-    scaffold.write_starter(tmp_path / "home", force=False)
-    config = load_stack_config(tmp_path / "home" / "lsh_stack.toml")
-    with pytest.raises(StackConfigError, match="missing local repositories"):
-        switch_dependencies(config, tmp_path / "absent", local=True)
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "keep").touch()
-    (tmp_path / "home" / "core" / ".pio").symlink_to(outside, target_is_directory=True)
-    with pytest.raises(StackConfigError, match="symlinked build directory"):
-        switch_dependencies(config, tmp_path, local=False)
-    assert (outside / "keep").is_file()
-
-
-def test_installed_core_tools_follow_platformio_links(tmp_path: Path) -> None:
-    """Local tools work after setup without a global environment override or sibling layout."""
-    root = tmp_path / "local" / "core"
-    tool = root / "tools" / "generate_lsh_static_config.py"
+def test_explicit_project_link_selects_its_own_generator(tmp_path: Path) -> None:
+    """Use only the generator selected by the hand-written project."""
+    project = tmp_path / "project"
+    project.mkdir()
+    tool = tmp_path / "local/tools/generate_lsh_static_config.py"
     tool.parent.mkdir(parents=True)
     tool.touch()
-    marker = tmp_path / "project" / ".pio" / "libdeps" / "core_panel" / "lsh-core.pio-link"
-    marker.parent.mkdir(parents=True)
-    marker.write_text(json.dumps({"cwd": str(root.parent), "spec": {"uri": "symlink://core"}}))
-    assert installed_lsh_core_tools(tmp_path / "project") == (tool,)
-    for malformed in ({"spec": None}, {"spec": []}, [], {"spec": {"uri": "file://bad"}}):
-        marker.write_text(json.dumps(malformed))
-        assert installed_lsh_core_tools(tmp_path / "project") == ()
+    (project / "platformio.ini").write_text("[env]\nlib_deps = lsh-core=symlink://../local\n")
+    assert installed_lsh_core_tools(project) == (tool,)
 
 
 def _write_stack_config(tmp_path: Path, content: str) -> Path:
     path = tmp_path / "lsh_stack.toml"
-    if "[platformio]" not in content and "[[platformio." not in content:
-        content += """
-
-        [platformio]
-        """
-    if "[[platformio.core_profiles]]" not in content:
-        content += """
-
-        [[platformio.core_profiles]]
-        name = "release"
-        extends = "env:release"
-        default = true
-        """
-    if "[[platformio.bridge_profiles]]" not in content:
-        content += """
-
-        [[platformio.bridge_profiles]]
-        name = "release"
-        extends = "env:release"
-        default = true
-        """
     path.write_text(content, encoding="utf-8")
     return path
 
@@ -2213,135 +1945,107 @@ def _device_entry(stack: dict[str, object], name: str) -> dict[str, object]:
     return next(device for device in devices if device["name"] == name)
 
 
-def _core_export() -> dict[str, object]:
+def _controller(name: str, button: str, relay: str) -> JsonObject:
     return {
-        "schema": "lsh-stack-config/v1",
-        "source": "lsh_devices.toml",
-        "lshBasePath": "LSH/",
-        "homieBasePath": "homie/5/",
-        "serviceTopic": "LSH/Node-RED/SRV",
-        "protocol": "msgpack",
-        "qosPolicy": {
-            "coordinatorSubscriptions": {
-                "bridge": 2,
-                "conf": 2,
-                "events": 2,
-                "homieState": 1,
-                "state": 2,
-            }
+        "deviceName": name,
+        "actuators": [{"name": relay, "id": 3 if relay == "ceiling" else 1}] if relay else [],
+        "buttons": [{"name": button, "id": 7 if button == "logic_button" else 1}] if button else [],
+        "indicators": [],
+        "serial": {
+            "codec": "msgpack",
+            "baud": 250000,
+            "timeoutMs": 5,
+            "pingIntervalMs": 10000,
+            "connectionTimeoutMs": 10200,
+            "bootRetryMs": 250,
         },
-        "bridge": {
-            "devices": {
-                "panel": {
-                    "deviceName": "panel",
-                    "platformioBuildFlags": [
-                        "-DCONFIG_MAX_ACTUATORS=1U",
-                        '-DCONFIG_MQTT_TOPIC_BASE=\\"LSH\\"',
-                        '-DCONFIG_MQTT_TOPIC_SERVICE=\\"LSH/Node-RED/SRV\\"',
-                        "-DCONFIG_MSG_PACK_ARDUINO",
-                        "-DCONFIG_MSG_PACK_MQTT",
-                    ],
-                    "topics": {},
-                },
-                "lights": {
-                    "deviceName": "lights",
-                    "platformioBuildFlags": [],
-                    "topics": {},
-                },
-            }
-        },
-        "controllers": {
-            "panel": {
-                "deviceName": "panel",
-                "actuators": [],
-                "buttons": [{"name": "logic_button", "id": 7}],
-                "indicators": [],
-            },
-            "lights": {
-                "deviceName": "lights",
-                "actuators": [{"name": "ceiling", "id": 3}],
-                "buttons": [],
-                "indicators": [],
-            },
-        },
-        "coordinator": {
-            "options": {
-                "lshBasePath": "LSH/",
-                "homieBasePath": "homie/5/",
-                "serviceTopic": "LSH/Node-RED/SRV",
-                "protocol": "msgpack",
-                "subscriptionQos": {
-                    "bridge": 2,
-                    "conf": 2,
-                    "events": 2,
-                    "homieState": 1,
-                    "state": 2,
-                },
-            },
-            "systemConfig": {"devices": [{"name": "panel"}, {"name": "lights"}]},
-            "subscriptions": {},
-            "unmappedNetworkClicks": [
-                {
-                    "device": "panel",
-                    "buttonId": 7,
-                    "button": "logic_button",
-                    "clickType": "long",
-                }
-            ],
-        },
-        "nodeRed": {"lshLogic": {"protocol": "msgpack", "systemConfigJson": "{}"}},
-        "footprint": {},
     }
 
 
-def _starter_core_export() -> dict[str, object]:
+def _core_export() -> JsonObject:
     return {
-        "schema": "lsh-stack-config/v1",
-        "source": "lsh_devices.toml",
-        "lshBasePath": "LSH/",
-        "homieBasePath": "homie/5/",
-        "serviceTopic": "LSH/Node-RED/SRV",
-        "protocol": "msgpack",
-        "bridge": {
-            "devices": {
-                "panel": {
-                    "deviceName": "panel",
-                    "platformioBuildFlags": [
-                        "-DCONFIG_MAX_ACTUATORS=1U",
-                        "-DCONFIG_MAX_BUTTONS=1U",
-                        "-DCONFIG_MAX_NAME_LENGTH=5U",
-                        "-DCONFIG_MSG_PACK_ARDUINO",
-                    ],
-                    "topics": {},
-                }
-            }
-        },
+        "schema": "lsh-core-config/v1",
         "controllers": {
-            "panel": {
-                "deviceName": "panel",
-                "actuators": [{"name": "light", "id": 1}],
-                "buttons": [{"name": "wall_button", "id": 1}],
-                "indicators": [],
-            }
+            "panel": _controller("panel", "logic_button", ""),
+            "lights": _controller("lights", "", "ceiling"),
         },
-        "coordinator": {
-            "options": {
-                "lshBasePath": "LSH/",
-                "homieBasePath": "homie/5/",
-                "serviceTopic": "LSH/Node-RED/SRV",
-                "protocol": "msgpack",
-                "subscriptionQos": {
-                    "bridge": 2,
-                    "conf": 2,
-                    "events": 2,
-                    "homieState": 1,
-                    "state": 2,
-                },
-            },
-            "systemConfig": {"devices": [{"name": "panel"}]},
-            "subscriptions": {},
-            "unmappedNetworkClicks": [],
-        },
-        "nodeRed": {"lshLogic": {"protocol": "msgpack", "systemConfigJson": "{}"}},
-        "footprint": {},
+        "wire": {"major": 3, "deviceDetails": 1, "actuatorsState": 2, "ping": 5},
+        "networkClicks": [
+            {"device": "panel", "buttonId": 7, "button": "logic_button", "clickType": "long"}
+        ],
     }
+
+
+def _starter_core_export() -> JsonObject:
+    return {
+        **_core_export(),
+        "controllers": {"panel": _controller("panel", "wall_button", "light")},
+        "networkClicks": [],
+    }
+
+
+def test_deployment_keeps_each_controller_once_and_does_not_mutate_input(tmp_path: Path) -> None:
+    """Keep deployment settings separate from local controllers."""
+    config = load_stack_config(_write_stack_config(tmp_path, ""))
+    original = _core_export()
+    result = compose_stack(config, original)
+    assert original == _core_export()
+    assert result["bridge"]["serial"]["codec"] == "msgpack"
+    assert result["coordinator"]["options"]["protocol"] == "json"
+    assert json.dumps(result).count('"platformioBuildFlags"') == 1
+    assert "devices" not in result["bridge"]
+    assert all("serial" not in item for item in result["controllers"].values())
+    with pytest.raises(StackConfigError, match="Unsupported Core export"):
+        compose_stack(config, result)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("baud", 0),
+        ("timeoutMs", 0),
+        ("frameIdleTimeoutMs", 256),
+        ("pingIntervalMs", 10200),
+        ("maxRxBytesPerLoop", -1),
+        ("bootRetryMs", False),
+        ("codec", "cbor"),
+    ],
+)
+def test_incompatible_contract(tmp_path: Path, field: str, value: object) -> None:
+    """Reject invalid controller facts before creating a shared firmware."""
+    config = load_stack_config(_write_stack_config(tmp_path, ""))
+    compact = _core_export()
+    compact["controllers"]["panel"]["serial"][field] = value
+    with pytest.raises(StackConfigError, match="serial"):
+        compose_stack(config, compact)
+
+
+def test_one_firmware_requires_compatible_links(tmp_path: Path) -> None:
+    """Serial settings must match even when MQTT uses a different codec."""
+    config = load_stack_config(_write_stack_config(tmp_path, ""))
+    compact = _core_export()
+    compact["controllers"]["lights"]["serial"]["codec"] = "json"
+    with pytest.raises(StackConfigError, match="shared Bridge firmware"):
+        compose_stack(config, compact)
+    with pytest.raises(StackConfigError, match="Unsupported Core export"):
+        compose_stack(config, {"schema": "future"})
+
+
+@pytest.mark.parametrize("problem", ["duplicate", "missing"])
+def test_export_requires_one_identity_per_controller(tmp_path: Path, problem: str) -> None:
+    """Every network controller needs one distinct Homie name."""
+    config = load_stack_config(_write_stack_config(tmp_path, ""))
+    export = _core_export()
+    export["controllers"]["lights"]["deviceName"] = "panel" if problem == "duplicate" else ""
+    with pytest.raises(StackConfigError, match=r"controller|Homie"):
+        compose_stack(config, export)
+
+
+@pytest.mark.parametrize(("size", "limit"), [(128, ""), (160, "EMC_MAX_TOPIC_LENGTH = 160")])
+def test_bridge_rx_topic_fits_exactly(tmp_path: Path, size: int, limit: str) -> None:
+    """Check incoming MQTT topics against the final client buffer, including overrides."""
+    settings = f'[mqtt]\nservice_topic = "{"b" * size}"\n[bridge.defines]\n{limit}'
+    stack = compose_stack(
+        load_stack_config(_write_stack_config(tmp_path, settings)), _core_export()
+    )
+    assert len(stack["coordinator"]["options"]["serviceTopic"]) == size

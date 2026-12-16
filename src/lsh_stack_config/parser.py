@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ipaddress
+import math
 import re
 import tomllib
 from collections.abc import Sequence
@@ -9,37 +11,31 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, NoReturn, cast
 
+from .controller_contract import MQTT_MAX_TOPIC_BYTES, managed_define
 from .errors import StackConfigError
 from .models import (
+    DEFAULT_BRIDGE_PROFILES,
+    DEFAULT_CORE_PROFILES,
     ActorTarget,
     ActuatorRef,
-    BridgeBuildFlagOverrides,
-    BridgeDeploySettings,
     BridgeDeployTarget,
-    BridgeEnvironmentOverrides,
-    BridgeOtaSettings,
     BridgeProfileSettings,
     BridgeSettings,
+    BrokerSettings,
     ContextTarget,
     CoordinatorSettings,
     CoreProfileSettings,
     CoreSettings,
-    DefineOverride,
     DefineValue,
-    DeploySettings,
-    ExternalActor,
-    HomieVersion,
     MqttCodec,
     MqttSettings,
     NetworkClick,
     NodeRedSettings,
     PlatformioSettings,
     StackConfig,
-    TransportMode,
-    TransportSettings,
-    UploadMethod,
 )
 from .paths import absolute_path
+from .platformio_utils import project_core_profiles
 
 TomlTable = dict[str, object]
 
@@ -47,13 +43,14 @@ _DURATION_RE = re.compile(r"^(?P<value>[0-9]+(?:\.[0-9]+)?)(?P<unit>ms|s|m|h)$")
 _CONTEXT_VALUES = {"none", "flow", "global"}
 _NODE_RED_ACTOR_CONTEXT_VALUES = {"flow", "global"}
 _MQTT_CODECS = {"auto", "json", "msgpack"}
-_HOMIE_VERSIONS = {"3", "4", "5"}
-_TRANSPORT_MODES = {"serial_bridge"}
 _CLICK_TYPES = {"long", "super_long"}
-_UPLOAD_METHODS = {"usb", "ota"}
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _SOURCE_PART_COUNT = 2
 _UINT8_MAX = 255
+# The coordinator waits for retained data before requesting a BOOT replay.
+_STARTUP_BOOT_DELAY_MS = 500
+_STACK_VERSION = 2
+_MAX_TIMER_MS = 2_147_483_647
 
 
 @dataclass(frozen=True)
@@ -84,7 +81,7 @@ class _TomlReader:
         return _array(self.table[key], f"{self.path}.{key}")
 
 
-def load_stack_config(path: Path) -> StackConfig:
+def load_stack_config(path: Path, *, core_only: bool = False) -> StackConfig:
     """Load and normalize a stack TOML file."""
     source = absolute_path(path)
     try:
@@ -95,46 +92,50 @@ def load_stack_config(path: Path) -> StackConfig:
     except tomllib.TOMLDecodeError as exc:
         _fail(f"{source} is not valid TOML: {exc}")
 
+    return parse_stack_config(source, raw, core_only=core_only)
+
+
+def parse_stack_config(source: Path, raw: TomlTable, *, core_only: bool = False) -> StackConfig:
+    """Normalize a loaded or proposed project before any files are written."""
+    core = _parse_core(_table(raw.get("core", {}), "core"), source.parent)
+    platformio = _parse_platformio(
+        _table(raw.get("platformio", {}), "platformio"),
+        source.parent,
+        core.devices,
+        core_only=core_only,
+    )
+    # A bad MQTT option must never prevent rebuilding a local light switch.
+    if core_only:
+        return StackConfig(path=source, core=core, platformio=platformio)
     _reject_unknown(
         raw,
         {
             "schema_version",
             "core",
-            "transport",
             "mqtt",
             "coordinator",
             "node_red",
             "platformio",
-            "deploy",
+            "broker",
             "bridge",
-            "external_actors",
             "network_clicks",
         },
         "root",
     )
-    schema_version = _int(raw.get("schema_version", 1), "schema_version", minimum=1)
-    if schema_version != 1:
-        _fail("schema_version must be 1.")
-
+    if (
+        _int(raw.get("schema_version", _STACK_VERSION), "schema_version", minimum=1)
+        != _STACK_VERSION
+    ):
+        _fail("schema_version must be 2. See the release notes before upgrading lsh_stack.toml.")
     return StackConfig(
         path=source,
-        schema_version=schema_version,
-        core=_parse_core(_table(raw.get("core", {}), "core"), source.parent),
-        transport=_parse_transport(_table(raw.get("transport", {}), "transport")),
+        core=core,
         mqtt=_parse_mqtt(_table(raw.get("mqtt", {}), "mqtt")),
         coordinator=_parse_coordinator(_table(raw.get("coordinator", {}), "coordinator")),
         node_red=_parse_node_red(_table(raw.get("node_red", {}), "node_red")),
-        platformio=_parse_platformio(
-            _table(raw["platformio"], "platformio")
-            if "platformio" in raw
-            else _missing_table("platformio"),
-            source.parent,
-        ),
-        deploy=_parse_deploy(_table(raw.get("deploy", {}), "deploy")),
+        platformio=platformio,
+        broker=_parse_broker(_table(raw["broker"], "broker")) if "broker" in raw else None,
         bridge=_parse_bridge(_table(raw.get("bridge", {}), "bridge")),
-        external_actors=_parse_external_actors(
-            _table(raw.get("external_actors", {}), "external_actors")
-        ),
         network_clicks=_parse_network_clicks(raw.get("network_clicks", [])),
     )
 
@@ -150,20 +151,20 @@ def _parse_core(table: TomlTable, base_dir: Path) -> CoreSettings:
     return CoreSettings(devices=devices, tool=tool, selected_devices=selected_devices)
 
 
-def _parse_transport(table: TomlTable) -> TransportSettings:
-    _reject_unknown(table, {"mode"}, "transport")
-    mode = _choice(table.get("mode", "serial_bridge"), _TRANSPORT_MODES, "transport.mode")
-    return TransportSettings(mode=cast("TransportMode", mode))
-
-
 def _parse_mqtt(table: TomlTable) -> MqttSettings:
     _reject_unknown(table, {"codec", "lsh_base_path", "homie_base_path", "service_topic"}, "mqtt")
-    codec = _choice(table.get("codec", "auto"), _MQTT_CODECS, "mqtt.codec")
+    codec = _choice(table.get("codec", "json"), _MQTT_CODECS, "mqtt.codec")
     lsh_base_path = _topic_base(table.get("lsh_base_path", "LSH/"), "mqtt.lsh_base_path")
     homie_base_path = _topic_base(table.get("homie_base_path", "homie/5/"), "mqtt.homie_base_path")
+    if not re.fullmatch(r"[a-z0-9-]{1,48}/5/", homie_base_path):
+        _fail("mqtt.homie_base_path must be a Homie 5 root such as homie/5/.")
     service_topic = _concrete_topic(
         table.get("service_topic", "LSH/Node-RED/SRV"), "mqtt.service_topic"
     )
+    # These two values also become quoted PlatformIO compiler arguments.
+    for field, topic in (("lsh_base_path", lsh_base_path), ("service_topic", service_topic)):
+        if re.search(r"""[\s"'\\;]|\$\{""", topic):
+            _fail(f"mqtt.{field} contains characters that cannot be used in a Bridge build flag.")
     return MqttSettings(
         codec=cast("MqttCodec", codec),
         lsh_base_path=lsh_base_path,
@@ -192,7 +193,7 @@ def _parse_coordinator(table: TomlTable) -> CoordinatorSettings:
         if "other_actors_topic" in table and table["other_actors_topic"] is not None
         else None
     )
-    return CoordinatorSettings(
+    settings = CoordinatorSettings(
         other_devices_prefix=_required_string(
             table.get("other_devices_prefix", "other_devices"),
             "coordinator.other_devices_prefix",
@@ -217,6 +218,26 @@ def _parse_coordinator(table: TomlTable) -> CoordinatorSettings:
         ),
         other_actors_topic=other_actors_topic,
     )
+    # Node.js schedules out-of-range delays at 1 ms. Only these values are
+    # scheduled directly. Click expiry and ping thresholds use elapsed time.
+    for field in (
+        "watchdog_interval",
+        "click_cleanup_interval",
+        "initial_state_timeout",
+        "ping_timeout",
+    ):
+        if not 1 <= getattr(settings, field) * 1000 <= _MAX_TIMER_MS:
+            _fail(f"coordinator.{field} must fit a Node.js timer (1 to {_MAX_TIMER_MS} ms).")
+    startup_ms = (
+        _STARTUP_BOOT_DELAY_MS
+        + settings.initial_state_timeout * 1000
+        + settings.ping_timeout * 1000
+    )
+    if startup_ms > _MAX_TIMER_MS:
+        _fail(
+            "coordinator.initial_state_timeout and ping_timeout together exceed the startup timer."
+        )
+    return settings
 
 
 def _parse_node_red(table: TomlTable) -> NodeRedSettings:
@@ -233,7 +254,7 @@ def _parse_node_red(table: TomlTable) -> NodeRedSettings:
         },
         "node_red",
     )
-    return NodeRedSettings(
+    settings = NodeRedSettings(
         expose_state_context=_context(
             table.get("expose_state_context", "global"),
             "node_red.expose_state_context",
@@ -264,9 +285,27 @@ def _parse_node_red(table: TomlTable) -> NodeRedSettings:
             ),
         ),
     )
+    destinations: dict[tuple[str, str], str] = {}
+    for scope, key, field in (
+        (settings.expose_state_context, settings.expose_state_key, "expose_state_key"),
+        (settings.export_topics, settings.export_topics_key, "export_topics_key"),
+        (settings.expose_config_context, settings.expose_config_key, "expose_config_key"),
+    ):
+        if scope == "none":
+            continue
+        if previous := destinations.get((scope, key)):
+            _fail(
+                f"node_red.{field} and {previous} both write {scope}.{key}. Choose distinct keys."
+            )
+        destinations[scope, key] = field
+    return settings
 
 
-def _parse_platformio(table: TomlTable, base_dir: Path) -> PlatformioSettings:
+def _parse_platformio(
+    table: TomlTable, base_dir: Path, devices: Path, *, core_only: bool = False
+) -> PlatformioSettings:
+    if core_only:
+        table = {key: value for key, value in table.items() if not key.startswith("bridge_")}
     reader = _TomlReader(table, "platformio")
     reader.reject_unknown(
         {
@@ -277,36 +316,39 @@ def _parse_platformio(table: TomlTable, base_dir: Path) -> PlatformioSettings:
             "core_env_prefix",
             "bridge_env_prefix",
             "bridge_profiles",
-            "core_prefer_system_tools",
         },
     )
-    core_profiles = tuple(
-        _parse_core_profile(raw_profile, index)
-        for index, raw_profile in enumerate(reader.required_array("core_profiles"))
-    )
-    _reject_duplicates(
-        [profile.name for profile in core_profiles],
-        "platformio.core_profiles.name",
-    )
+    project = reader.optional_path("core_project", base_dir) or devices.parent
+    if "core_profiles" in table:
+        core_profiles = tuple(
+            _parse_core_profile(item, index)
+            for index, item in enumerate(reader.required_array("core_profiles"))
+        )
+    else:
+        core_profiles = project_core_profiles(project, devices) or DEFAULT_CORE_PROFILES
+        if core_profiles[0].project_envs and (
+            {"core_extra_script", "core_env_prefix"} & table.keys()
+        ):
+            _fail("Configure scripts and environment names in the existing Core platformio.ini.")
+    _reject_duplicates([p.name for p in core_profiles], "platformio.core_profiles.name")
     _require_single_default_profile(core_profiles, "platformio.core_profiles")
-    bridge_profiles = tuple(
-        _parse_bridge_profile(raw_profile, index)
-        for index, raw_profile in enumerate(reader.required_array("bridge_profiles"))
-    )
-    _reject_duplicates(
-        [profile.name for profile in bridge_profiles],
-        "platformio.bridge_profiles.name",
-    )
-    _require_single_default_profile(bridge_profiles, "platformio.bridge_profiles")
+
+    bridge_profiles: tuple[BridgeProfileSettings, ...] = DEFAULT_BRIDGE_PROFILES
+    if not core_only and "bridge_profiles" in table:
+        bridge_profiles = tuple(
+            _parse_bridge_profile(item, index)
+            for index, item in enumerate(reader.required_array("bridge_profiles"))
+        )
+        _reject_duplicates([p.name for p in bridge_profiles], "platformio.bridge_profiles.name")
+        _require_single_default_profile(bridge_profiles, "platformio.bridge_profiles")
     return PlatformioSettings(
-        core_project=reader.optional_path("core_project", base_dir),
-        bridge_project=reader.optional_path("bridge_project", base_dir),
+        core_project=project,
+        bridge_project=reader.optional_path("bridge_project", base_dir) or base_dir / "bridge",
         core_extra_script=reader.optional_path("core_extra_script", base_dir),
         core_profiles=core_profiles,
         core_env_prefix=reader.string("core_env_prefix", "core"),
         bridge_env_prefix=reader.string("bridge_env_prefix", "bridge"),
         bridge_profiles=bridge_profiles,
-        core_prefer_system_tools=reader.boolean("core_prefer_system_tools", default=False),
     )
 
 
@@ -337,74 +379,34 @@ def _parse_bridge_profile(raw: object, index: int) -> BridgeProfileSettings:
     )
 
 
-def _parse_deploy(table: TomlTable) -> DeploySettings:
-    _reject_unknown(table, {"bridge"}, "deploy")
-    return DeploySettings(
-        bridge=_parse_bridge_deploy(_table(table.get("bridge", {}), "deploy.bridge"))
-    )
-
-
-def _parse_bridge_deploy(table: TomlTable) -> BridgeDeploySettings:
-    _reject_unknown(
-        table,
-        {
-            "default_method",
-            "usb_port_template",
-            "ota",
-            "devices",
-        },
-        "deploy.bridge",
-    )
-    raw_devices = _table(table.get("devices", {}), "deploy.bridge.devices")
+def _bridge_targets(raw_devices: TomlTable) -> tuple[BridgeDeployTarget, ...]:
     devices: list[BridgeDeployTarget] = []
     for device, raw_target in raw_devices.items():
-        target = _table(raw_target, f"deploy.bridge.devices.{device}")
+        target = _table(raw_target, f"bridge.devices.{device}")
         _reject_unknown(
             target,
             {"usb_port", "profiles"},
-            f"deploy.bridge.devices.{device}",
+            f"bridge.devices.{device}",
         )
-        profiles = _string_list(
-            target.get("profiles", []), f"deploy.bridge.devices.{device}.profiles"
-        )
+        profiles = _string_list(target.get("profiles", []), f"bridge.devices.{device}.profiles")
         if "profiles" in target and (not profiles or len(profiles) != len(set(profiles))):
-            _fail(f"deploy.bridge.devices.{device}.profiles must be nonempty and unique.")
+            _fail(f"bridge.devices.{device}.profiles must be nonempty and unique.")
         devices.append(
             BridgeDeployTarget(
-                device=_required_string(device, f"deploy.bridge.devices.{device}"),
+                device=_required_string(device, f"bridge.devices.{device}"),
                 usb_port=(
-                    _required_string(target["usb_port"], f"deploy.bridge.devices.{device}.usb_port")
+                    _required_string(target["usb_port"], f"bridge.devices.{device}.usb_port")
                     if "usb_port" in target
                     else None
                 ),
                 profiles=tuple(profiles),
             )
         )
-    return BridgeDeploySettings(
-        default_method=cast(
-            "UploadMethod",
-            _choice(
-                table.get("default_method", "usb"),
-                _UPLOAD_METHODS,
-                "deploy.bridge.default_method",
-            ),
-        ),
-        usb_port_template=(
-            _usb_port_template(table["usb_port_template"])
-            if "usb_port_template" in table and table["usb_port_template"] is not None
-            else None
-        ),
-        ota=(
-            _parse_bridge_ota(_table(table["ota"], "deploy.bridge.ota"))
-            if "ota" in table and table["ota"] is not None
-            else None
-        ),
-        devices=tuple(devices),
-    )
+    return tuple(devices)
 
 
 def _usb_port_template(value: object) -> str:
-    field = "deploy.bridge.usb_port_template"
+    field = "bridge.usb_port_template"
     template = _required_string(value, field)
     # Accept literal text and escaped braces, plus exactly the named placeholder.
     if not re.fullmatch(r"(?:[^{}]|\{\{|\}\}|\{device\})*", template):
@@ -412,122 +414,135 @@ def _usb_port_template(value: object) -> str:
     return template
 
 
-def _parse_bridge_ota(table: TomlTable) -> BridgeOtaSettings:
-    _reject_unknown(
-        table,
+def valid_broker_host(host: str) -> bool:
+    """Reject URLs, credential strings and host:port pairs. Allow literal IPv6 addresses."""
+    if not host or re.search(r"[@/?#\\\[\]\s\x00-\x1f]", host):
+        return False
+    if ":" in host or re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", host):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+    return True
+
+
+def _parse_broker(table: TomlTable) -> BrokerSettings:
+    reader = _TomlReader(table, "broker")
+    reader.reject_unknown(
         {
-            "broker_host",
-            "broker_port",
-            "broker_username",
-            "broker_username_env",
-            "broker_password",
-            "broker_password_env",
-            "base_topic",
-            "homie_version",
+            "host",
+            "port",
+            "username",
+            "username_env",
+            "password_env",
             "timeout",
-            "broker_tls_cacert",
-            "broker_tls_certfile",
-            "broker_tls_keyfile",
-            "broker_tls_insecure",
-        },
-        "deploy.bridge.ota",
+            "tls_cacert",
+            "tls_certfile",
+            "tls_keyfile",
+            "tls_insecure",
+        }
     )
-    broker_username = _optional_string(table, "broker_username", "deploy.bridge.ota")
-    broker_username_env = _optional_env_var(table, "broker_username_env", "deploy.bridge.ota")
-    broker_password = _optional_string(table, "broker_password", "deploy.bridge.ota")
-    broker_password_env = _optional_env_var(table, "broker_password_env", "deploy.bridge.ota")
-    broker_tls_certfile = _optional_string(table, "broker_tls_certfile", "deploy.bridge.ota")
-    broker_tls_keyfile = _optional_string(table, "broker_tls_keyfile", "deploy.bridge.ota")
-    if broker_username is not None and broker_username_env is not None:
-        _fail("deploy.bridge.ota cannot set both broker_username and broker_username_env.")
-    if broker_password is not None and broker_password_env is not None:
-        _fail("deploy.bridge.ota cannot set both broker_password and broker_password_env.")
-    if (broker_password is not None or broker_password_env is not None) and (
-        broker_username is None and broker_username_env is None
-    ):
-        _fail("deploy.bridge.ota broker_password requires broker_username or broker_username_env.")
-    if broker_tls_keyfile is not None and broker_tls_certfile is None:
-        _fail("deploy.bridge.ota broker_tls_keyfile requires broker_tls_certfile.")
-    return BridgeOtaSettings(
-        broker_host=_optional_string(table, "broker_host", "deploy.bridge.ota"),
-        broker_port=(
-            _int(table["broker_port"], "deploy.bridge.ota.broker_port", minimum=1)
-            if "broker_port" in table
-            else None
-        ),
-        broker_username=broker_username,
-        broker_username_env=broker_username_env,
-        broker_password=broker_password,
-        broker_password_env=broker_password_env,
-        base_topic=(
-            _topic_base(table["base_topic"], "deploy.bridge.ota.base_topic")
-            if "base_topic" in table
-            else None
-        ),
-        homie_version=cast(
-            "HomieVersion",
-            _choice(
-                table.get("homie_version", "5"), _HOMIE_VERSIONS, "deploy.bridge.ota.homie_version"
-            ),
-        ),
-        timeout=(
-            _int(table["timeout"], "deploy.bridge.ota.timeout", minimum=1)
-            if "timeout" in table
-            else None
-        ),
-        broker_tls_cacert=_optional_string(table, "broker_tls_cacert", "deploy.bridge.ota"),
-        broker_tls_certfile=broker_tls_certfile,
-        broker_tls_keyfile=broker_tls_keyfile,
-        broker_tls_insecure=_bool(
-            table.get("broker_tls_insecure", False), "deploy.bridge.ota.broker_tls_insecure"
-        ),
+    host = _required_string(table.get("host"), "broker.host")
+    if not valid_broker_host(host):
+        _fail("broker.host must be just a host or IP. Set broker.port separately.")
+    username = _optional_string(table, "username", "broker")
+    username_env = _optional_env_var(table, "username_env", "broker")
+    password_env = _optional_env_var(table, "password_env", "broker")
+    if username and username_env:
+        _fail("broker cannot set both username and username_env.")
+    if password_env and not (username or username_env):
+        _fail("broker.password_env requires username or username_env.")
+    cert = _optional_string(table, "tls_certfile", "broker")
+    key = _optional_string(table, "tls_keyfile", "broker")
+    if key and not cert:
+        _fail("broker.tls_keyfile requires tls_certfile.")
+    return BrokerSettings(
+        host=host,
+        port=_int(table.get("port", 1883), "broker.port", minimum=1, maximum=65535),
+        username=username,
+        username_env=username_env,
+        password_env=password_env,
+        timeout=_int(table["timeout"], "broker.timeout", minimum=1) if "timeout" in table else None,
+        tls_cacert=_optional_string(table, "tls_cacert", "broker"),
+        tls_certfile=cert,
+        tls_keyfile=key,
+        tls_insecure=reader.boolean("tls_insecure", default=False),
     )
+
+
+BOARD_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+# HardwareSerial.begin takes signed 8-bit Arduino pin numbers. Validate actual GPIO
+# capabilities against the selected target in the Bridge, without a board catalog.
+MAX_SERIAL_PIN = 127
 
 
 def _parse_bridge(table: TomlTable) -> BridgeSettings:
-    _reject_unknown(table, {"defaults"}, "bridge")
+    _reject_unknown(
+        table,
+        {
+            "board",
+            "rx_pin",
+            "tx_pin",
+            "selected_devices",
+            "usb_port_template",
+            "devices",
+            "defines",
+            "build_flags",
+        },
+        "bridge",
+    )
+    board = _optional_string(table, "board", "bridge")
+    if board and not BOARD_ID.fullmatch(board):
+        _fail("bridge.board must be a PlatformIO board ID, for example esp32dev.")
+    rx = tx = None
+    if board not in (None, "esp32dev") or "rx_pin" in table or "tx_pin" in table:
+        if not {"rx_pin", "tx_pin"} <= table.keys():
+            _fail("Set bridge.rx_pin and bridge.tx_pin to match the board wiring.")
+        rx = _int(table["rx_pin"], "bridge.rx_pin", minimum=0, maximum=MAX_SERIAL_PIN)
+        tx = _int(table["tx_pin"], "bridge.tx_pin", minimum=0, maximum=MAX_SERIAL_PIN)
+        if rx == tx:
+            _fail("The Bridge serial RX and TX pins must be different.")
+
+    selected = _string_list(table.get("selected_devices", []), "bridge.selected_devices")
+    if not selected and "selected_devices" in table:
+        _fail("bridge.selected_devices must list at least one Core key, or omit it for all.")
+    _reject_duplicates(selected, "bridge.selected_devices")
     return BridgeSettings(
-        defaults=_parse_bridge_environment_overrides(
-            _table(table.get("defaults", {}), "bridge.defaults"),
-            "bridge.defaults",
-        ),
+        board=board,
+        rx_pin=rx,
+        tx_pin=tx,
+        selected_devices=tuple(selected),
+        usb_port_template=_usb_port_template(table["usb_port_template"])
+        if "usb_port_template" in table
+        else None,
+        devices=_bridge_targets(_table(table.get("devices", {}), "bridge.devices")),
+        defines=_parse_defines(_table(table.get("defines", {}), "bridge.defines")),
+        build_flags=_parse_bridge_build_flags(table.get("build_flags", [])),
     )
 
 
-def _parse_bridge_environment_overrides(
-    table: TomlTable,
-    path: str,
-) -> BridgeEnvironmentOverrides:
-    _reject_unknown(table, {"defines", "build_flags"}, path)
-    return BridgeEnvironmentOverrides(
-        defines=_parse_defines(_table(table.get("defines", {}), f"{path}.defines"), path),
-        build_flags=_parse_bridge_build_flags(
-            _table(table.get("build_flags", {}), f"{path}.build_flags"),
-            f"{path}.build_flags",
-        ),
-    )
-
-
-def _parse_defines(table: TomlTable, owner_path: str) -> tuple[DefineOverride, ...]:
-    defines: list[DefineOverride] = []
+def _parse_defines(table: TomlTable) -> dict[str, DefineValue]:
+    defines = {}
     for name, raw_value in table.items():
-        path = f"{owner_path}.defines.{name}"
+        path = f"bridge.defines.{name}"
         if _IDENTIFIER_RE.fullmatch(name) is None:
             _fail(f"{path} must be a valid C/C++ preprocessor define name.")
+        if name in {"CONFIG_ARDCOM_SERIAL_RX_PIN", "CONFIG_ARDCOM_SERIAL_TX_PIN"}:
+            _fail(f"Use bridge.rx_pin and bridge.tx_pin instead of {path}.")
         value = _define_value(raw_value, path)
-        if name == "CONFIG_HOMIE_FIRMWARE_VERSION":
-            _fail(f"{path} must not be set in lsh_stack.toml; it follows the bridge firmware.")
-        if name == "HOMIE_CONVENTION_VERSION" and value not in {5, "5"}:
-            _fail(f"{path} must stay 5 for Homie v5 compatibility.")
-        defines.append(DefineOverride(name=name, value=value))
-    return tuple(defines)
+        if isinstance(value, bool) and managed_define(name):
+            _fail(f"{path} requires a value, not a boolean switch.")
+        defines[name] = value
+    return defines
 
 
-def _parse_bridge_build_flags(table: TomlTable, path: str) -> BridgeBuildFlagOverrides:
-    _reject_unknown(table, {"append"}, path)
-    return BridgeBuildFlagOverrides(
-        append=tuple(_string_list(table.get("append", []), f"{path}.append"))
-    )
+def _parse_bridge_build_flags(raw: object) -> tuple[str, ...]:
+    flags = _string_list(raw, "bridge.build_flags")
+    # Check split tokens too, for example ["-D", "CONFIG_MAX_BUTTONS=1"].
+    for name in re.findall(r"(?:^|\s)-[DU]\s*([A-Za-z_][A-Za-z0-9_]*)", " ".join(flags)):
+        if managed_define(name):
+            _fail(f"bridge.build_flags: use [mqtt] or [bridge.defines] for {name}.")
+    return tuple(flags)
 
 
 def _define_value(raw: object, path: str) -> DefineValue:
@@ -541,24 +556,6 @@ def _define_value(raw: object, path: str) -> DefineValue:
             _fail(f"{path} must not be empty.")
         return value
     return _fail(f"{path} must be a string, integer or boolean.")
-
-
-def _parse_external_actors(table: TomlTable) -> tuple[ExternalActor, ...]:
-    actors: list[ExternalActor] = []
-    for name, raw_actor in table.items():
-        actor_table = _table(raw_actor, f"external_actors.{name}")
-        _reject_unknown(actor_table, {"state_key"}, f"external_actors.{name}")
-        actors.append(
-            ExternalActor(
-                name=_required_string(name, f"external_actors.{name}"),
-                state_key=(
-                    _required_string(actor_table["state_key"], f"external_actors.{name}.state_key")
-                    if "state_key" in actor_table
-                    else None
-                ),
-            )
-        )
-    return tuple(actors)
 
 
 def _parse_network_clicks(raw: object) -> tuple[NetworkClick, ...]:
@@ -632,7 +629,10 @@ def _duration_seconds(raw: object, path: str) -> float:
     if isinstance(raw, bool):
         _fail(f"{path} must be a positive duration.")
     if isinstance(raw, int | float):
-        value = float(raw)
+        try:
+            value = float(raw)
+        except OverflowError:
+            _fail(f"{path} must be finite.")
     elif isinstance(raw, str):
         match = _DURATION_RE.fullmatch(raw.strip())
         if match is None:
@@ -647,8 +647,8 @@ def _duration_seconds(raw: object, path: str) -> float:
             value *= 3600
     else:
         _fail(f"{path} must be a positive duration.")
-    if value <= 0:
-        _fail(f"{path} must be greater than zero.")
+    if not math.isfinite(value * 1000) or value <= 0:
+        _fail(f"{path} must be greater than zero and finite.")
     return value
 
 
@@ -657,8 +657,6 @@ def _topic_base(raw: object, path: str) -> str:
     if not value.endswith("/"):
         _fail(f"{path} must end with '/'.")
     _reject_mqtt_wildcards(value, path)
-    if "//" in value:
-        _fail(f"{path} must not contain empty topic segments.")
     return value
 
 
@@ -667,12 +665,16 @@ def _concrete_topic(raw: object, path: str) -> str:
     if value.endswith("/"):
         _fail(f"{path} must not end with '/'.")
     _reject_mqtt_wildcards(value, path)
-    if "//" in value:
-        _fail(f"{path} must not contain empty topic segments.")
     return value
 
 
 def _reject_mqtt_wildcards(value: str, path: str) -> None:
+    if len(value.encode()) > MQTT_MAX_TOPIC_BYTES:
+        _fail(f"{path} exceeds 65535 UTF-8 bytes.")
+    if value.startswith("/") or "//" in value:
+        _fail(f"{path} must not contain empty topic segments.")
+    if re.search(r"[\x00-\x1f]", value):
+        _fail(f"{path} must not contain control characters.")
     if "+" in value or "#" in value:
         _fail(f"{path} must not contain MQTT wildcards.")
 
@@ -740,21 +742,19 @@ def _array(raw: object, path: str) -> list[object]:
     return raw
 
 
-def _missing_table(path: str) -> NoReturn:
-    _fail(f"{path} table is required.")
-
-
 def _table(raw: object, path: str) -> TomlTable:
     if not isinstance(raw, dict):
         _fail(f"{path} must be a table.")
     return raw
 
 
-def _int(raw: object, path: str, *, minimum: int) -> int:
+def _int(raw: object, path: str, *, minimum: int, maximum: int | None = None) -> int:
     if isinstance(raw, bool) or not isinstance(raw, int):
         _fail(f"{path} must be an integer.")
     if raw < minimum:
         _fail(f"{path} must be at least {minimum}.")
+    if maximum is not None and raw > maximum:
+        _fail(f"{path} must be at most {maximum}.")
     return raw
 
 

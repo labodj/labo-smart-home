@@ -14,6 +14,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   quality:
@@ -45,7 +46,7 @@ jobs:
             range="$BASE..$GITHUB_SHA"
           fi
           if [[ -n "$BASE" && -n "$range" ]] &&
-             git diff --no-renames --quiet "$range" -- . ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md' ':(exclude)examples/README.md' ':(exclude)assets/how-it-works.svg' &&
+             git diff --no-renames --quiet "$range" -- . ':(exclude,glob)*.md' ':(exclude,glob)docs/**/*.md' ':(exclude)examples/README.md' ':(exclude,glob)assets/**/*.webp' &&
              changed=$(git diff --no-renames --name-only "$range" -- .) && [[ -n "$changed" ]]; then
             docs=true
           fi
@@ -55,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: labodj/lsh-core
-          ref: 1038e4aed9a372dcc6a6e5309dc170ee5faa9d50 # lsh-core v4.0.7
+          ref: cc3adeb6c0362b452b331924be6a18de0f3c79ba # lsh-core v5.0.0
           path: lsh-core
 
       - name: Set up Node.js
@@ -74,6 +75,7 @@ jobs:
         run: python3 -m pip install uv==0.13.15
 
       - name: Install PlatformIO Core
+        if: steps.changes.outputs.docs-only != 'true'
         run: python3 -m pip install "platformio==6.2.0"
 
       - name: Cache uv
@@ -92,13 +94,25 @@ jobs:
         run: uv sync --locked --all-groups
 
       - name: Install local MQTT test broker
+        if: steps.changes.outputs.docs-only != 'true'
         run: sudo apt-get update && sudo apt-get install -y mosquitto
 
+      - name: Validate the guides and offline demo
+        if: steps.changes.outputs.docs-only == 'true'
+        working-directory: labo-smart-home
+        run: |
+          npm run format:check
+          npm run lint:md
+          uv run --locked pytest tests/test_onboarding.py
+          npm run demo
+
       - name: Run quality gate
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: labo-smart-home
         run: npm run check
 
       - name: Test the minimum supported Python
+        if: steps.changes.outputs.docs-only != 'true'
         working-directory: labo-smart-home
         env:
           UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/launcher-py311
@@ -108,19 +122,48 @@ jobs:
         working-directory: labo-smart-home
         run: uv run python scripts/check_examples.py
 
-      - name: Identify the stable firmware platform
-        if: steps.changes.outputs.docs-only != 'true'
+      - name: Look for a fully tested launcher from this commit
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        id: reuse
+        working-directory: labo-smart-home
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if python scripts/reuse_launcher.py; then
+            echo "verified=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No verified launcher. Running the full firmware smoke test."
+          fi
+
+      - name: Compare pinned and stable firmware platforms
+        if:
+          steps.changes.outputs.docs-only != 'true' && steps.reuse.outputs.verified !=
+          'true'
         id: platform
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          digest=$(gh api repos/pioarduino/platform-espressif32/releases/tags/stable --jq '.assets[] | select(.name == "platform-espressif32.zip") | .digest')
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
-          echo "pioarduino stable: $digest" >> "$GITHUB_STEP_SUMMARY"
+          version=$(sed -nE 's#^platform = .*/download/([^/]+)/platform-espressif32.zip$#\1#p' labo-smart-home/src/lsh_stack_config/scaffold_templates.py)
+          [[ -n "$version" ]]
+          asset_digest() {
+            gh api "repos/pioarduino/platform-espressif32/releases/tags/$1" --jq '.assets[] | select(.name == "platform-espressif32.zip") | .digest' || true
+          }
+          pinned=$(asset_digest "$version")
+          stable=$(asset_digest stable)
+          if [[ "$pinned" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "digest=${pinned#sha256:}" >> "$GITHUB_OUTPUT"
+          fi
+          # Missing metadata cannot establish equivalence. Exercise both platforms.
+          if [[ ! "$pinned" =~ ^sha256:[0-9a-f]{64}$ || "$pinned" != "$stable" ]]; then
+            echo "test-stable=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "pioarduino $version: $pinned" >> "$GITHUB_STEP_SUMMARY"
+          echo "pioarduino stable: $stable" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Cache firmware toolchains
-        if: steps.changes.outputs.docs-only != 'true'
+        if:
+          steps.changes.outputs.docs-only != 'true' && steps.reuse.outputs.verified !=
+          'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
@@ -132,23 +175,57 @@ jobs:
             hashFiles('labo-smart-home/src/lsh_stack_config/scaffold_templates.py') }}
 
       - name: Build and smoke-test release zipapp
+        if: steps.reuse.outputs.verified != 'true'
         working-directory: labo-smart-home
         env:
           LSH_DOCS_ONLY: ${{ steps.changes.outputs.docs-only }}
+          LSH_TEST_STABLE: ${{ steps.platform.outputs.test-stable }}
         run: npm run smoke:firmware
 
       - name: Save tested release launcher
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: >-
+          github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/v') ||
+          (github.ref == 'refs/heads/main' && steps.changes.outputs.docs-only ==
+          'false'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: launcher
+          name: launcher-${{ github.sha }}
           path: labo-smart-home/dist/lsh-stack.pyz
           if-no-files-found: error
 
+  desktop:
+    name: Portable launcher (${{ matrix.os }})
+    if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: labo-smart-home
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: labodj/lsh-core
+          ref: cc3adeb6c0362b452b331924be6a18de0f3c79ba # lsh-core v5.0.0
+          path: lsh-core
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.11"
+      - name: Build, move and extend a project without firmware tools
+        working-directory: labo-smart-home
+        run: |
+          python -m pip install uv==0.13.15
+          uv run --locked pytest tests/test_portable_launcher.py
+
   release:
     name: Publish GitHub Release
-    needs: quality
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [quality, desktop]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -176,8 +253,9 @@ jobs:
       - name: Download tested launcher
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          name: launcher
+          name: launcher-${{ github.sha }}
           path: labo-smart-home/dist
+          digest-mismatch: error
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
@@ -193,6 +271,6 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern lsh-stack.pyz --dir "$RUNNER_TEMP"
           cmp labo-smart-home/dist/lsh-stack.pyz "$RUNNER_TEMP/lsh-stack.pyz"
           cd "$RUNNER_TEMP"
-          python lsh-stack.pyz new release-smoke
+          python lsh-stack.pyz new release-smoke --core
           cd release-smoke
           python lsh-stack.pyz status

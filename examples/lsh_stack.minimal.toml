@@ -1,24 +1,6 @@
 #:schema ../schemas/lsh_stack.schema.json
 
-schema_version = 1
+schema_version = 2
 
 [core]
 devices = "../../lsh-core/examples/multi-device-project/lsh_devices.toml"
-
-[transport]
-mode = "serial_bridge"
-
-[mqtt]
-codec = "json"
-
-[platformio]
-
-[[platformio.core_profiles]]
-name = "release"
-extends = "env:release"
-default = true
-
-[[platformio.bridge_profiles]]
-name = "release"
-extends = "env:release"
-default = true

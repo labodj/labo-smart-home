@@ -20,25 +20,21 @@ from .render_common import (
     bridge_profiles_for_device,
     bridge_usb_upload_env,
     core_build_env,
-    core_device_keys,
     default_bridge_profile,
     default_core_profile,
     json_list,
     json_object,
     mqtt_device_name,
-    profile_key,
 )
 
 
-def render_platformio_core_ini(
+def render_core_profiles(
     config: StackConfig,
-    stack: JsonObject,
+    devices: list[str],
     ini_path: Path,
-    system_tools_script_path: Path | None = None,
     targets_script_path: Path | None = None,
 ) -> str:
-    """Render PlatformIO environments for controller firmware builds."""
-    devices = core_device_keys(stack)
+    """Use the same controller environments with or without a Bridge."""
     profiles = config.platformio.core_profiles
     default_profile = default_core_profile(profiles)
     core_project = config.platformio.core_project
@@ -57,16 +53,17 @@ def render_platformio_core_ini(
         "",
         "[lsh_stack_core]",
         f"custom_lsh_config = {config_path}",
-        "",
     ]
-
-    core_ini = read_platformio_config(core_project, include_fragments=True)
-    # Select the toolchain before any inherited build script can invoke it.
-    toolchain_hook = None
-    if system_tools_script_path is not None:
-        toolchain_hook = "pre:" + path_for_platformio(system_tools_script_path, core_project)
+    # A batch task uses the whole profile. Store its list once, even for a
+    # large installation. Standalone projects have no batch script.
+    if targets_script_path is not None:
+        for index, profile in enumerate(profiles):
+            envs = " ".join(core_build_env(config, name, profile) for name in devices)
+            lines.append(f"envs_{index} = {envs}")
+    lines.append("")
+    core_ini = read_platformio_config(core_project)
     for device in devices:
-        for profile in profiles:
+        for index, profile in enumerate(profiles):
             env_name = core_build_env(config, device, profile)
             script_entries = [f"pre:{_core_static_config_script_path(config, env_name)}"]
             if targets_script_path is not None:
@@ -76,7 +73,6 @@ def render_platformio_core_ini(
             extra_scripts = _extra_script_lines(
                 inherited_extra_scripts(core_ini, profile.base_env),
                 script_entries,
-                before_inherited=toolchain_hook,
             )
             lines.extend(
                 [
@@ -85,11 +81,11 @@ def render_platformio_core_ini(
                     *extra_scripts,
                     "custom_lsh_config = ${lsh_stack_core.custom_lsh_config}",
                     f"custom_lsh_device = {device}",
-                    "custom_lsh_stack_core_envs = "
-                    + " ".join(core_build_env(config, name, profile) for name in devices),
-                    "",
                 ]
             )
+            if targets_script_path is not None:
+                lines.append(f"custom_lsh_stack_core_envs = ${{lsh_stack_core.envs_{index}}}")
+            lines.append("")
 
     return "\n".join(lines)
 
@@ -151,7 +147,7 @@ def render_platformio_bridge_ini(
         "",
     ]
 
-    bridge_ini = read_platformio_config(config.platformio.bridge_project, include_fragments=True)
+    bridge_ini = read_platformio_config(config.platformio.bridge_project)
     for profile in profiles:
         lines.extend(
             _render_bridge_profile_env(
@@ -187,10 +183,11 @@ def _render_bridge_profile_env(  # noqa: PLR0913
     lines = [
         f"[env:{build_env}]",
         f"extends = {profile.base_env}",
+        *([f"board = {config.bridge.board}"] if config.bridge.board else []),
         "build_flags =",
         f"    ${{{profile.base_env}.build_flags}}",
         f"    ${{{flag_section}.build_flags}}",
-        f"custom_lsh_stack_profile = {profile_key(profile)}",
+        f"custom_lsh_stack_profile = {profile.name}",
     ]
 
     if profile.ota:
@@ -243,17 +240,13 @@ def _render_bridge_usb_upload_env(
 def _extra_script_lines(
     inherited: tuple[str, list[str]],
     after_inherited: list[str],
-    *,
-    before_inherited: str | None = None,
 ) -> list[str]:
     """Keep the base project's hooks in place and add only missing generated hooks."""
     base_env, base_scripts = inherited
     existing = {script_with_phase(script) for script in base_scripts}
     entries = []
-    if before_inherited is not None and script_with_phase(before_inherited) not in existing:
-        entries.append(before_inherited)
     remaining = [entry for entry in after_inherited if script_with_phase(entry) not in existing]
-    if not entries and not remaining:
+    if not remaining:
         return []
     if base_scripts:
         entries.append(f"${{{base_env}.extra_scripts}}")

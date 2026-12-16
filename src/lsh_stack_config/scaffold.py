@@ -2,176 +2,262 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
 import sys
 import tomllib
+from dataclasses import replace
 from pathlib import Path
 
+from .composer import compose_stack
+from .core_export import core_keys, load_core_export, network_core
 from .errors import StackConfigError
 from .launcher import command_arg, lsh_stack_command
 from .models import StackConfig
-from .parser import load_stack_config
-from .platformio_utils import path_for_platformio
-from .render_common import env_name
+from .parser import load_stack_config, parse_stack_config
+from .render import render_output_tree
+from .render_common import core_build_keys
 from .scaffold_templates import (
-    BOOTSTRAP_BRIDGE_INI,
-    BOOTSTRAP_CORE_INI,
-    BRIDGE_MAIN_TEMPLATE,
-    BRIDGE_PLATFORMIO_TEMPLATE,
-    CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
-    CORE_MAIN_TEMPLATE,
-    CORE_PLATFORMIO_TEMPLATE,
     CORE_PROJECT_README_TEMPLATE,
-    DEVICES_TEMPLATE,
     ETL_PROFILE_OVERRIDE_TEMPLATE,
-    OVERRIDES_README,
+    LOCAL_DEVICES_TEMPLATE,
     PROJECT_README_TEMPLATE,
-    STACK_TEMPLATE,
+    stack_template,
 )
-from .template_updates import MANIFEST, _safe_path, record_templates
-from .wizard import guided_config, interactive_config
+from .standalone import OVERLAY, core_overlay, core_project
+from .template_updates import (
+    MANIFEST,
+    _atomic_write,
+    _read_manifest,
+    _safe_path,
+    record_templates,
+    template_files,
+)
+from .wizard import guided_config
 
-GENERATED_DIR_NAME = "generated"
+
+def write_starter(path: Path, *, mode: str | None = None) -> None:
+    """Create one editable project, guided unless a ready-made example was requested."""
+    _validate_project_dir(path)
+    if mode is None:
+        stack, devices = guided_config()
+    else:
+        stack = stack_template() if mode == "bridge" else None
+        devices = LOCAL_DEVICES_TEMPLATE
+
+    names = list(tomllib.loads(devices)["devices"])
+    command = _starter_command()
+    if stack is None:
+        config = core_project(path / "lsh_devices.toml", discover=False)
+        files = _core_starter_files(config, names, command)
+    else:
+        config = parse_stack_config(path / "lsh_stack.toml", tomllib.loads(stack))
+        files = _starter_files(config, names, command)
+        files[config.path] = stack
+    files[config.core.devices] = devices
+    _write_files(config, files, copy_launcher=True)
+
+    kind = "Core + Bridge" if stack is not None else "Core"
+    wiring = config.core.devices.relative_to(path).as_posix()
+    sys.stdout.write(f"Created Labo Smart Home | {kind} in {path}\n")
+    if mode is not None:
+        sys.stdout.write("Example wiring: panel.wall_button (A0) toggles panel.light (R0).\n")
+    sys.stdout.write(f"Check the pins in {wiring}. Keep the ID lock after the first build.\n")
+    sys.stdout.write(f"- cd {command_arg(path)}\n- {command} status\n- {command} setup\n")
+    sys.stdout.write("Setup builds locally with PlatformIO. It never uploads firmware.\n")
 
 
-def write_starter(
-    path: Path, *, force: bool, interactive: bool = False, guided: bool = False
-) -> int:
-    """Write a complete starter project."""
-    _validate_project_dir(path, command="lsh-stack new")
-    command = lsh_stack_command()
-    archive = Path(sys.argv[0]).absolute()
-    local_archive = path / "lsh-stack.pyz"
+def _starter_command() -> str:
+    archive = Path(sys.argv[0])
     if archive.suffix == ".pyz" and archive.is_file():
-        command = "python lsh-stack.pyz"
-    files = _starter_files(path)
-    for target in (*files, local_archive, path / MANIFEST):
-        _safe_path(path, target)
-    conflicts = [target for target in files if target.exists() and not force]
-    if conflicts:
-        raise StackConfigError(_conflict_message("starter files", conflicts))
-    if command == "python lsh-stack.pyz" and local_archive.exists() and not force:
-        raise StackConfigError(f"launcher already exists: {local_archive}; refusing to replace it")
-    if interactive or guided:
-        stack, devices = guided_config() if guided else interactive_config()
-        files[path / "lsh_stack.toml"] = stack
-        files[path / "core/lsh_devices.toml"] = devices
+        return "python lsh-stack.pyz"
+    return lsh_stack_command()
 
-    names = list(tomllib.loads(files[path / "core/lsh_devices.toml"])["devices"])
-    files[path / "README.md"] = PROJECT_README_TEMPLATE.format(
-        lsh_stack_command=command,
-        device=names[0],
-        devices=", ".join(names),
-        artifacts="\n".join(
-            f"- Controller `{name}`: `core/.pio/build/core_{name}/firmware.hex`" for name in names
-        ),
-    )
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "generated").mkdir(exist_ok=True)
-    for target, content in files.items():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
 
-    if command == "python lsh-stack.pyz" and archive != local_archive:
-        shutil.copy2(archive, local_archive)
-    record_templates(load_stack_config(path / "lsh_stack.toml"))
+def _write_files(config: StackConfig, files: dict[Path, str], *, copy_launcher: bool) -> None:
+    """Preflight every target. Roll back only entries created by this invocation."""
+    root = config.path.parent
+    archive = Path(sys.argv[0]).absolute()
+    launcher = root / "lsh-stack.pyz"
+    targets = list(files)
+    copy = copy_launcher and archive.suffix == ".pyz" and archive.is_file() and archive != launcher
+    if copy:
+        targets.append(launcher)
+    for target in targets:
+        _safe_path(root, target)
+        if target.exists():
+            raise StackConfigError(f"File already exists: {target}. Choose a new directory.")
 
-    _print_next_steps(path, command, interactive=interactive, guided=guided)
+    created = []
+    try:
+        for path, content in files.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as handle:
+                created.append(path)
+                handle.write(content)
+        if copy:
+            with archive.open("rb") as source, launcher.open("xb") as destination:
+                created.append(launcher)
+                shutil.copyfileobj(source, destination)
+            shutil.copymode(archive, launcher)
+        record_templates(config, files)
+    except (OSError, StackConfigError, KeyboardInterrupt):
+        for path in reversed(created):
+            path.unlink(missing_ok=True)
+        raise
+
+
+def _extend_selection(source: Path, devices: list[str], *, dry_run: bool) -> int:
+    """Keep the original file, including comments and custom tables, intact outside the list."""
+    config = load_stack_config(source)
+    current = tuple(key.lower() for key in config.bridge.selected_devices)
+    existing = current or (tuple(core_keys(config)) if devices else ())
+    added = [name for name in devices if name not in existing]
+    if not added:
+        sys.stdout.write("A Bridge is already configured. No changes.\n")
+        return 0
+    if not current:
+        raise StackConfigError(f"Unknown Core key(s): {', '.join(added)}.")
+    _safe_path(source.parent, source)
+    text = source.read_text(encoding="utf-8")
+    expected = tomllib.loads(text)
+    expected["bridge"]["selected_devices"].extend(added)
+    # A hand-written list may span lines or use dotted keys. Only edit a simple
+    # list when parsing the result proves the intended field is the sole change.
+    for match in re.finditer(r"(?m)^[ \t]*selected_devices[ \t]*=[ \t]*\[[^\]\n]*\]", text):
+        before = text[: match.end() - 1].rstrip()
+        separator = " " if before.endswith(",") else ", "
+        content = before + separator + json.dumps(added)[1:-1] + text[match.end() - 1 :]
+        try:
+            if tomllib.loads(content) == expected:
+                break
+        except tomllib.TOMLDecodeError:
+            continue
+    else:
+        raise StackConfigError(f"Add {added} to [bridge].selected_devices in {source} by hand.")
+    config = parse_stack_config(source, expected)
+    stack = compose_stack(config, load_core_export(network_core(config)))
+    render_output_tree(source.parent / "generated", config, stack)
+    sys.stdout.write(f"Add Bridge support for {', '.join(added)} in {source}.\n")
+    if dry_run:
+        sys.stdout.write("Preview only. No files written.\n")
+    else:
+        _atomic_write(source, content)
+        sys.stdout.write(f"Next, run {lsh_stack_command()} setup.\n")
     return 0
 
 
-def write_core_starter(path: Path, *, force: bool) -> int:
-    """Write a standalone lsh-core PlatformIO project."""
-    _validate_project_dir(path, command="lsh-stack new-core")
-    command = lsh_stack_command()
-    files = _core_starter_files(path, command)
-    conflicts = [target for target in files if target.exists() and not force]
-    if conflicts:
-        raise StackConfigError(_conflict_message("core starter files", conflicts))
-
-    path.mkdir(parents=True, exist_ok=True)
-    for target, content in files.items():
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
-
-    sys.stdout.write(f"created standalone LSH core project at {path}\n")
-    sys.stdout.write("next commands:\n")
-    sys.stdout.write(f"- cd {command_arg(path)}\n")
-    sys.stdout.write("- platformio run -e core_panel\n")
+def add_bridge(source: Path, *, dry_run: bool, devices: list[str]) -> int:
+    """Expand a project in place. Validate the entire deployment before writing."""
+    root = source.parent
+    stack_path = root / "lsh_stack.toml"
+    devices = [key.lower() for key in devices]
+    if source.name != "lsh_devices.toml" or stack_path.exists():
+        path = stack_path if source.name == "lsh_devices.toml" else source
+        return _extend_selection(path, devices, dry_run=dry_run)
+    content = stack_template(devices, devices_path="lsh_devices.toml")
+    config = parse_stack_config(stack_path, tomllib.loads(content))
+    if not (root / "platformio.ini").is_file():
+        raise StackConfigError("Expected a Core PlatformIO project beside lsh_devices.toml.")
+    stack = compose_stack(config, load_core_export(network_core(config)))
+    outputs = render_output_tree(root / "generated", config, stack)
+    files = {
+        path: text
+        for path, text in template_files(config).items()
+        if path.is_relative_to(root / "bridge")
+    }
+    files[stack_path] = content
+    targets = {*files, *outputs}
+    _safe_path(root, root / MANIFEST)
+    _read_manifest(root / MANIFEST)
+    _check_expansion_paths(source, targets, core_build_keys(stack))
+    sys.stdout.write("Keep the Core, wiring and ID lock in place. Add:\n")
+    for path in files:
+        sys.stdout.write(f"- {path.relative_to(root)}\n")
+    if dry_run:
+        sys.stdout.write("Preview only. No files written.\n")
+        return 0
+    _write_files(config, files, copy_launcher=False)
+    sys.stdout.write("Bridge added. Check board, rx_pin and tx_pin in lsh_stack.toml.\n")
+    sys.stdout.write(f"Next, run {lsh_stack_command()} setup in {root}.\n")
     return 0
 
 
-def _validate_project_dir(path: Path, *, command: str) -> None:
+def _check_expansion_paths(source: Path, targets: set[Path], devices: list[str]) -> None:
+    root = source.parent
+    for path in sorted(targets):
+        _safe_path(root, path)
+        if path.exists():
+            if path != root / OVERLAY or not path.is_file():
+                raise StackConfigError(f"Cannot add Bridge. Existing file or directory: {path}")
+            if path.read_text(encoding="utf-8") != core_overlay(core_project(source), devices):
+                raise StackConfigError(
+                    f"Review changes to {path} before adding a Bridge. "
+                    "If you renamed controllers, run generate first."
+                )
+
+
+def _validate_project_dir(path: Path) -> None:
     if path.suffix == ".toml":
-        raise StackConfigError(
-            f"{command} creates a project directory; pass a directory path, not a TOML file."
-        )
+        raise StackConfigError("Pass a directory path to new. It creates a project directory.")
     if path.exists() and not path.is_dir():
-        raise StackConfigError(f"{command} target exists but is not a directory: {path}")
+        raise StackConfigError(f"Project target exists but is not a directory: {path}")
+    if (path / "lsh_devices.toml").exists():
+        raise StackConfigError(
+            "Existing Core project. Use bridge add to preserve its configuration."
+        )
+    for target in (path / "lsh_stack.toml", path / MANIFEST):
+        _safe_path(path, target)
+        if target.exists():
+            raise StackConfigError(
+                f"Installation already exists at {path}. Choose a new directory."
+            )
 
 
-def _starter_files(path: Path) -> dict[Path, str]:
+def _starter_files(config: StackConfig, names: list[str], command: str) -> dict[Path, str]:
+    path = config.path.parent
+    connected = config.bridge.selected_devices or tuple(names)
+    if "all" in connected and config.broker is not None:
+        raise StackConfigError(
+            "Controller 'all' would conflict with the fleet OTA target. Choose another key."
+        )
+    # The bootstrap hook must be named before the project has been written.
+    platformio = replace(
+        config.platformio, core_extra_script=path / "core/scripts/lsh_core_bootstrap.py"
+    )
     return {
-        path / "README.md": "",  # Filled after selecting the controllers.
-        path / "lsh_stack.toml": STACK_TEMPLATE,
-        path / "core" / "lsh_devices.toml": DEVICES_TEMPLATE,
-        path / "core" / "platformio.ini": CORE_PLATFORMIO_TEMPLATE,
-        path / "bridge" / "platformio.ini": BRIDGE_PLATFORMIO_TEMPLATE,
-        path / "generated" / "platformio-core.ini": BOOTSTRAP_CORE_INI,
-        path / "generated" / "platformio-bridge.ini": BOOTSTRAP_BRIDGE_INI,
-        path / "core" / "scripts" / "lsh_core_bootstrap.py": CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
-        path / "core" / "src" / "main.cpp": CORE_MAIN_TEMPLATE,
-        path / "bridge" / "src" / "main.cpp": BRIDGE_MAIN_TEMPLATE,
-        path / "overrides" / "README.md": OVERRIDES_README,
+        **template_files(config),
+        path / OVERLAY: core_overlay(replace(config, platformio=platformio), names),
+        path / "README.md": PROJECT_README_TEMPLATE.format(lsh_stack_command=command),
     }
 
 
-def _core_starter_files(path: Path, command: str) -> dict[Path, str]:
-    platformio_ini = CORE_PLATFORMIO_TEMPLATE.replace(
-        "extra_configs = ../generated/platformio-core.ini",
-        "extra_configs = generated/platformio-core.ini",
-    )
-    platformio_ini = platformio_ini.replace("Optional stack overlay", "Optional generated overlay")
+def _core_starter_files(config: StackConfig, names: list[str], command: str) -> dict[Path, str]:
+    path = config.path.parent
     return {
         path / "README.md": CORE_PROJECT_README_TEMPLATE.format(lsh_stack_command=command),
-        path / "lsh_devices.toml": DEVICES_TEMPLATE,
-        path / "platformio.ini": platformio_ini,
-        path / "generated" / "platformio-core.ini": BOOTSTRAP_CORE_INI,
-        path / "scripts" / "lsh_core_bootstrap.py": CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
-        path / "src" / "main.cpp": CORE_MAIN_TEMPLATE,
+        **template_files(config),
+        path / OVERLAY: core_overlay(config, names),
     }
 
 
 def ensure_project_scaffolds(config: StackConfig) -> list[Path]:
     """Create missing core/bridge PlatformIO shells referenced by an existing stack."""
     project_dir = config.path.parent
-    generated_dir = project_dir / GENERATED_DIR_NAME
     core_project = config.platformio.core_project or config.core.devices.parent
     bridge_project = config.platformio.bridge_project or project_dir / "bridge"
-    first_device = config.core.selected_devices[0] if config.core.selected_devices else "panel"
-    core_env = env_name(config.platformio.core_env_prefix, first_device)
-
+    templates = template_files(config)
     files: dict[Path, str] = {}
-    if not (core_project / "platformio.ini").exists():
-        files.update(
-            _core_project_files(
-                core_project=core_project,
-                generated_dir=generated_dir,
-                devices_path=config.core.devices,
-                core_env=core_env,
-                device=first_device,
+    for project in (core_project, bridge_project):
+        if not (project / "platformio.ini").exists():
+            files.update(
+                {path: text for path, text in templates.items() if path.is_relative_to(project)}
             )
-        )
-    files.update(_core_optional_files(core_project=core_project, devices_path=config.core.devices))
-    if not (bridge_project / "platformio.ini").exists():
+    if not config.platformio.uses_project_envs:
         files.update(
-            _bridge_project_files(
-                bridge_project=bridge_project,
-                generated_dir=generated_dir,
-            )
+            _core_optional_files(core_project=core_project, devices_path=config.core.devices)
         )
-    if not (project_dir / "overrides").exists():
-        files[project_dir / "overrides" / "README.md"] = OVERRIDES_README
 
     written: list[Path] = []
     for target, content in files.items():
@@ -181,41 +267,6 @@ def ensure_project_scaffolds(config: StackConfig) -> list[Path]:
         target.write_text(content, encoding="utf-8")
         written.append(target)
     return written
-
-
-def _core_project_files(
-    *,
-    core_project: Path,
-    generated_dir: Path,
-    devices_path: Path,
-    core_env: str,
-    device: str,
-) -> dict[Path, str]:
-    core_fragment = path_for_platformio(generated_dir / "platformio-core.ini", core_project)
-    devices = path_for_platformio(devices_path, core_project)
-    platformio_ini = CORE_PLATFORMIO_TEMPLATE.replace(
-        "extra_configs = ../generated/platformio-core.ini",
-        f"extra_configs = {core_fragment}",
-    )
-    platformio_ini = platformio_ini.replace(
-        "default_envs = core_panel",
-        f"default_envs = {core_env}",
-    )
-    platformio_ini = platformio_ini.replace("[env:core_panel]", f"[env:{core_env}]")
-    platformio_ini = platformio_ini.replace(
-        "custom_lsh_config = lsh_devices.toml",
-        f"custom_lsh_config = {devices}",
-    )
-    platformio_ini = platformio_ini.replace(
-        "custom_lsh_device = panel",
-        f"custom_lsh_device = {device}",
-    )
-    return {
-        core_project / "platformio.ini": platformio_ini,
-        core_project / "scripts" / "lsh_core_bootstrap.py": CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
-        core_project / "src" / "main.cpp": CORE_MAIN_TEMPLATE,
-        **_core_optional_files(core_project=core_project, devices_path=devices_path),
-    }
 
 
 def _core_optional_files(*, core_project: Path, devices_path: Path) -> dict[Path, str]:
@@ -235,47 +286,3 @@ def _etl_profile_override_header(devices_path: Path) -> str | None:
         return None
     header = features.get("etl_profile_override_header")
     return header if isinstance(header, str) and header else None
-
-
-def _bridge_project_files(*, bridge_project: Path, generated_dir: Path) -> dict[Path, str]:
-    bridge_fragment = path_for_platformio(
-        generated_dir / "platformio-bridge.ini",
-        bridge_project,
-    )
-    platformio_ini = BRIDGE_PLATFORMIO_TEMPLATE.replace(
-        "extra_configs = ../generated/platformio-bridge.ini",
-        f"extra_configs = {bridge_fragment}",
-    )
-    return {
-        bridge_project / "platformio.ini": platformio_ini,
-        bridge_project / "src" / "main.cpp": BRIDGE_MAIN_TEMPLATE,
-    }
-
-
-def _print_next_steps(
-    path: Path, lsh_stack_command: str, *, interactive: bool, guided: bool
-) -> None:
-    sys.stdout.write(f"created starter LSH project at {path}\n")
-    wiring = (
-        "Named controllers created without I/O assignments."
-        if interactive
-        else "Example wiring: panel.wall_button (A0) toggles panel.light (R0)."
-    )
-    if guided:
-        wiring = "Your local button assignments are ready."
-    sys.stdout.write(f"{wiring} Edit core/lsh_devices.toml to match your board.\n")
-    sys.stdout.write("next commands:\n")
-    sys.stdout.write(f"- cd {command_arg(path)}\n")
-    sys.stdout.write(f"- {lsh_stack_command} status\n")
-    sys.stdout.write(f"- {lsh_stack_command} setup\n")
-    sys.stdout.write(
-        "Setup builds locally with PlatformIO Core (CLI or VS Code installation): "
-        "https://docs.platformio.org/en/latest/core/installation/\n"
-    )
-
-
-def _conflict_message(label: str, conflicts: list[Path]) -> str:
-    lines = [f"{label} already exist:"]
-    lines.extend(f"- {target}" for target in conflicts)
-    lines.append("Pass --force to overwrite them.")
-    return "\n".join(lines)

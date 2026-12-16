@@ -3,18 +3,31 @@
 [Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
 [Examples](./examples/README.md) · [All guides](./DOCS.md)
 
-This page gives you a quick path from "something is off" to "I know which layer to
-inspect next."
-
-If you are still setting up the first lab, keep
-[GETTING_STARTED.md](./GETTING_STARTED.md) nearby. For the broader documentation map,
-use [DOCS.md](./DOCS.md).
+For a local switch start at the controller, even if the project includes a Bridge. See
+[changing a switch](./GETTING_STARTED.md#change-a-switch).
 
 ## First 60-Second Triage
 
 Start with `python lsh-stack.pyz status` in the installation folder. If it reports
 missing build tools, follow the suggested setup step. For stale generated files run
 `python lsh-stack.pyz generate` and repeat `python lsh-stack.pyz doctor`.
+
+Use `python lsh-stack.pyz core list` and `python lsh-stack.pyz explain panel`. Replace
+`panel` with your controller key. Compare the pins and actions with your wiring. Keep
+keys and the ID lock stable. To fix a switch while MQTT settings are incomplete, run
+`python lsh-stack.pyz core build panel` or build that profile in PlatformIO. A
+standalone Core has no Bridge files.
+
+If `doctor` reports a missing PlatformIO section, find the profile's `extends` value in
+`lsh_stack.toml` and check the matching section in the project's `platformio.ini` or
+`platformio.local.ini`. After moving a project, restore any personal INI files from your
+backup. Regenerate damaged files under `generated/` with
+`python lsh-stack.pyz generate`, then run `python lsh-stack.pyz check --generated`.
+
+If a controller appears under `core list` but is missing from `bridge list`, check
+[the selection](./STACK_CONFIG.md#choose-which-controllers-connect).
+`python lsh-stack.pyz check --generated` compares expected files with the current ones.
+A stale firmware warning uses file dates. Build again before a separate upload.
 
 For a provisioned bridge with [MQTT configured](./STACK_CONFIG.md#bridge-uploads) and uv
 installed, run `python lsh-stack.pyz bridge verify panel`. Replace `panel` with your
@@ -54,6 +67,15 @@ PLATFORMIO_CACHE_DIR="$(mktemp -d)" python lsh-stack.pyz setup
 This retry may download packages again. It keeps your project settings and existing
 PlatformIO cache.
 
+## My build uses a different library than expected
+
+Run `python lsh-stack.pyz dev status` from the project and check the dependency list in
+the PlatformIO build. A local checkout must stay available at its selected path. To use
+the version in the project's INI again, use
+[dev release](./COMMANDS.md#work-with-local-libraries). Review `platformio.local.ini` if
+you already manage `lib_deps` there. When a generator rejects an option, match its
+version to the launcher or select the matching source with `dev local core`.
+
 ## Healthy First-Lab Baseline
 
 With the default device `panel`, watch `homie/5/panel/$state` and `LSH/panel/#` in an
@@ -68,8 +90,8 @@ two fields together:
 
 For a passive diagnostic session use `python lsh-stack.pyz bridge diagnose panel` from
 the installation root. It listens for 30 seconds and needs `uv`, a bridge package
-containing the diagnostic tool, and broker settings in `[deploy.bridge.ota]`. You can
-also use an MQTT client with the steps below.
+containing the diagnostic tool, and broker settings in `[broker]`. You can also use an
+MQTT client with the steps below.
 
 In a healthy first bring-up, you should be able to observe all of these:
 

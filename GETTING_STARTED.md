@@ -12,93 +12,151 @@ something on another device.
 Follow the [Quick Start](./README.md#quick-start) with Python 3.11+ and PlatformIO Core.
 Downloads need an internet connection. You can complete this part at your desk with the
 boards unplugged. The rest of this guide assumes you are inside `my-home/` with its
-local `lsh-stack.pyz`. On Windows, substitute `py` for `python` if needed. From a source
-checkout you can use the absolute path to `lsh-stack.py` instead; an installed package
-provides the `lsh-stack` command.
+local `lsh-stack.pyz`. On Windows, substitute `py` for `python` if needed. On macOS and
+Linux use `python3` if necessary. From a source checkout you can
+[build the same launcher](./QUALITY_GATE.md#build-a-launcher-from-source). For a project
+you already have, go directly to [changing a switch](#change-a-switch).
 
 ### Choose the guided answers
 
-1. Confirm the Controllino Maxi and ESP32 DevKit pair. For a different board, review the
-   [hardware guide](./HARDWARE_OVERVIEW.md) first.
-2. Keep `panel` as the first controller. Add more only when needed.
-3. Enter `light` and `R0` for the sample relay.
-4. Enter `wall_button` and `A0`, then select `light`. Enter actual pin labels for
-   hardware. The wizard never guesses a pin.
-5. Skip MQTT for a local build. For [live checks](./COMMANDS.md#check-live-devices),
-   enter a broker host, port and optional username. Supply the password through
-   `LSH_OTA_PASSWORD` or the password prompt. The launcher uses JSON for MQTT.
-   [MsgPack](./GLOSSARY.md) is an advanced option.
-6. Verify `wall_button (A0) -> light (R0)`. Type `:back` to revise, `:quit` to stop, or
-   confirm to create the files. Accept the optional build or run
-   `python lsh-stack.pyz setup` later.
+1. Confirm the Controllino Maxi. Name your first controller `panel`, or choose a name
+   like `kitchen`. You can add other controllers before choosing pins.
+2. Enter relay `light` on `R0` and button `wall_button` on `A0`. Select the relay to
+   toggle on a short press. Use your actual wiring for a physical installation.
+3. Review the mapping. Type `:back` to revise or `:quit` to cancel.
+4. Press Enter to stay local. To add a Bridge to every controller, type `y`. With
+   several controllers, enter their names or the displayed numbers separated by commas,
+   for example `1,3`. Only these need a Homie ID. Choose the
+   [board and UART pins](./STACK_CONFIG.md#choose-an-esp32) for the Bridge. The optional
+   broker settings are for verification and updates. Provision each ESP32 separately.
+5. Confirm creation and accept the build, or run `python lsh-stack.pyz setup` later.
 
 ### Check the build
 
-After `new`, `status` lists the two source TOMLs and may say that generated files are
-incomplete. Its next action is `setup`. Setup installs the core generator, generates and
-validates the installation, then builds the selected controllers and each bridge profile
-assigned to them. With the default device `panel`, look for:
+`setup` installs dependencies, generates headers, locks the assigned IDs and compiles
+every selected controller. It never uploads. With the default key `panel`, look for the
+following paths.
 
-| Artifact                                  | Location                                         |
-| ----------------------------------------- | ------------------------------------------------ |
-| Controller firmware                       | `core/.pio/build/core_panel/firmware.hex`        |
-| Bridge firmware                           | `bridge/.pio/build/bridge_littlefs/firmware.bin` |
-| Deployment instructions for these devices | `generated/README.generated.md`                  |
+| Project                          | Wiring                  | Controller firmware                       |
+| -------------------------------- | ----------------------- | ----------------------------------------- |
+| Local Core or Bridge added later | `lsh_devices.toml`      | `.pio/build/core_panel/firmware.hex`      |
+| Bridge selected at creation      | `core/lsh_devices.toml` | `core/.pio/build/core_panel/firmware.hex` |
 
-Find the requested `labodj/lsh-core` version in your project’s `core/platformio.ini`.
-PlatformIO can also use the installation managed by VS Code. If a build fails, correct
-the first reported error and rerun `python lsh-stack.pyz setup`.
+If you chose a Bridge, also look for `bridge/.pio/build/bridge_release/firmware.bin` and
+`generated/README.generated.md`. Correct the first PlatformIO error and rerun `setup` if
+a build fails.
 
 ## Match the example to your wiring
 
-Edit `core/lsh_devices.toml` for pins, names and local button actions. Edit
-`lsh_stack.toml` for MQTT settings, bridge profiles and cross-device actions. For
-example, in the default starter, change the existing relay's pin from `R0` to `R1`
-**only if the relay on your bench is wired to R1**. Its name stays `light`, so the
-button still targets it:
+Open the wiring file listed above. The relay `light` uses `R0` and `wall_button` uses
+`A0` in the example. If your wiring differs, change the corresponding `pin`. Inspect the
+result with `python lsh-stack.pyz explain panel`. Replace `panel` with a key from
+`python lsh-stack.pyz core list`.
 
-```toml
-[devices.panel.actuators.light]
-id = 1
-pin = "R1"
+## Change a switch
 
-[devices.panel.buttons.wall_button]
-id = 1
-pin = "A0"
-short = "light"
+1. **Find the button.** Open `lsh_devices.toml` and search for the button name or its
+   pin, for example `pin = "A0"`. Look under `[devices.panel.buttons.wall_button]`.
+2. **Choose the smallest change.** Keep the controller and button names and the ID lock.
+   For
+   [groups, scenes and timers](https://github.com/labodj/lsh-core/blob/main/docs/cookbook.md)
+   review the other actions on the same button first.
+
+   | What changed?                                    | Edit in the button table                                                             |
+   | ------------------------------------------------ | ------------------------------------------------------------------------------------ |
+   | The same button should operate a different relay | Replace `short = "light"` with `short = "desk"` if `desk` exists on this controller. |
+   | Two buttons should swap lights                   | Exchange their `short` values. Leave their pins and long presses alone.              |
+   | The input moved to a spare pin                   | Change `pin = "A0"` to the new input, for example `"A2"`, only if unused.            |
+
+   To keep only a long press on the original button, use `short = false`. Each
+   configured button needs at least one active action.
+
+3. **Build the same Core.** Open the folder containing its `platformio.ini` in
+   PlatformIO. Select the matching environment, for example `core_panel`, and choose
+   **Build**. The pre-build script refreshes the headers. You can also run
+   `python lsh-stack.pyz core build panel` from the installation folder. A local
+   reassignment works without changing Bridge firmware, Node-RED or broker settings.
+
+[Try the complete two-relay example](https://github.com/labodj/lsh-core/tree/main/examples/one-button)
+if you want to practice on a copy. To add a relay or a controller, follow
+[one room](./examples/README.md#one-room) or
+[two rooms](./examples/README.md#two-rooms). After changing controller lists, capacity
+or network actions, run `setup` and check the generated instructions for other affected
+components.
+
+### Keep the project usable
+
+Back up the project folder including the wiring, `lsh_devices.lock.toml`,
+`platformio.ini`, source files, local overrides, the hidden `.lsh-stack/` folder and any
+launcher. In expanded installations keep `lsh_stack.toml` too. The lock keeps the public
+IDs stable. Never paste IDs from another installation. To keep a backup small, omit
+`.pio/` and `.build_cache/` from each project if you can download the dependencies
+again. Keep `generated/` to build the same environments directly in PlatformIO.
+
+When returning to an older installation, work on a copy. Build it once with its existing
+tools. Keep hand-written C++ projects with their original settings. Open the
+[existing wiring file](https://github.com/labodj/lsh-core/blob/main/docs/static-toml-config.md#reopen-a-project)
+and edit it directly. Running `new` is only for starting a project. Before a template
+upgrade review `python lsh-stack.pyz templates diff`. Keep custom build settings in
+`platformio.local.ini` beside the relevant `platformio.ini`.
+
+Already using the
+[independent Core example](https://github.com/labodj/lsh-core/tree/main/examples/one-button)?
+Build it once, copy the launcher beside `lsh_devices.toml`, and run
+`python lsh-stack.pyz core list`. You should see `kitchen_release`, the same name as in
+PlatformIO. You can now preview `python lsh-stack.pyz bridge add --dry-run`. The
+launcher leaves the Core project files in your hands.
+[How existing profiles are matched](./STACK_CONFIG.md#existing-core-projects).
+
+## Test the Core
+
+Check [hardware and wiring](./HARDWARE_OVERVIEW.md) and identify one controller with
+`platformio device list`. Replace `PORT` with its actual USB port and `panel` with its
+key. Preview first. The second command writes the firmware.
+
+```bash
+python lsh-stack.pyz core --dry-run upload panel --port PORT
+python lsh-stack.pyz core upload panel --port PORT
 ```
 
-Both guided and sample projects include the tables. Guided projects let the generator
-assign IDs. Preserve the generated ID lock and do not copy sample IDs over existing
-assignments. If you used `new --interactive`, it created the named controllers with
-empty I/O lists. Add the tables under your own device name. A broker entered in the
-wizard configures the **OTA updater**. Provision the ESP32's own Wi-Fi and MQTT
-connection when setting up the physical bridge.
+With the example wiring, a short press toggles the relay. Test again with the Bridge
+disconnected. This is a complete installation. The configured Bridge serial port remains
+in use even without the ESP32.
 
-Run `python lsh-stack.pyz setup` again after editing. Use
-`python lsh-stack.pyz explain panel` for the generated device summary and
-`core/lsh_devices.toml` for its pin assignments. Keep hand edits outside `generated/`.
+## Add a Bridge later
+
+After a successful local setup, run the following in the same folder.
+
+```bash
+python lsh-stack.pyz bridge add --dry-run
+python lsh-stack.pyz bridge add
+python lsh-stack.pyz setup
+```
+
+The preview checks compatibility and file conflicts. The second command adds the Bridge
+project and `lsh_stack.toml` alongside the existing Core. Before `setup` check the
+[board and pins](./STACK_CONFIG.md#choose-an-esp32). Keep the original TOML and ID lock
+in place. Resolve any reported conflict before retrying. Repeating `bridge add` on an
+expanded project leaves it unchanged.
+
+**Connecting only one controller?** Start with `bridge add kitchen --dry-run`, then
+`bridge add kitchen` and `setup`. Other Core projects remain local. Use
+`bridge add hall` when the next ESP32 is ready. To review or reduce the selection, edit
+[the Bridge list](./STACK_CONFIG.md#choose-which-controllers-connect).
+
+The controller key identifies its wiring and locked IDs. If a local name such as
+`piano_1` needs a Homie ID, set `name = "piano-1"` under `[devices.piano_1]` and keep
+the key. Use 1–32 lowercase letters, digits or hyphens. The guided setup asks for this
+ID only if needed. Rebuild before connecting the Bridge because the name travels over
+the serial link.
 
 ## Connect one controller and bridge
 
-1. Check the board, pin assignments and UART levels against the
-   [hardware overview](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface). The
-   reference pair uses a Controllino Maxi and an ESP32 DevKit.
-2. From the installation root, run `platformio device list` before and after connecting
-   one board. Replace `PORT` below with its port (for example `COM3` on Windows). Run
-   only the matching command. Repeat for the other board. Use your device key in place
-   of `panel` if you renamed it. Each upload should finish with `SUCCESS`.
-
-   ```bash
-   python lsh-stack.pyz core upload panel --port PORT
-   ```
-
-   Switch to the ESP32 and identify its own port first.
-
-   ```bash
-   python lsh-stack.pyz bridge upload panel --port PORT
-   ```
-
+1. [Test the Core](#test-the-core) first. Check the
+   [UART levels](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface) before
+   connecting the Controllino and ESP32.
+2. Identify the ESP32's own port. To flash just this Bridge, run
+   `python lsh-stack.pyz bridge upload panel --port PORT` with its port and key.
 3. On first boot, connect to the bridge's `LaboSmartHome-<hardware ID>` Wi-Fi network
    and open `http://192.168.123.1/`. Enter the installation Wi-Fi and MQTT broker
    settings. Set **Device ID** to the controller's public name, `panel` in the starter.
@@ -130,22 +188,28 @@ provisioning and the live checks pass, use
 
 ## Choose one orchestration runtime
 
-- **Headless service.** Use the coordinator command from `generated/README.generated.md`
-  with `generated/system-config.json` and your broker settings. Verify the configured
-  device appears in the coordinator's diagnostics.
-  [Coordinator guide](https://github.com/labodj/labo-smart-home-coordinator)
-- **Node-RED.** Install `node-red-contrib-lsh-logic` and import
-  `generated/node-red-flow.json`. Select your broker in both MQTT nodes, review the
-  initially disabled tab, enable it and deploy. Use a Debug node on the Configuration
-  output to inspect the subscriptions. Follow `generated/node-red-setup.md`. Run one
-  coordinator for this set of devices.
+Only distributed actions need this step. For Home Assistant, choose a
+[Discovery integration](./examples/README.md#see-your-lights-in-home-assistant)
+independently. To see the distributed action first, try
+[the offline demo](./README.md#try-it-without-hardware).
+
+- **Headless service.** Use the
+  [Coordinator](https://github.com/labodj/labo-smart-home-coordinator) with the command
+  in `generated/README.generated.md`. The `--stack generated/lsh-stack-config.json`
+  option includes topic and timing settings.
+- **Node-RED.** Install `node-red-contrib-lsh-logic`. For a new flow, import
+  `generated/node-red-flow.json`, select your broker in both MQTT nodes and review the
+  disabled tab before enabling it. For an existing LSH Logic node, import
+  `generated/lsh-stack-config.json` inside its editor and review the preview. Deploy
+  once. A Debug node on the Configuration output can show the subscriptions.
 
 ## Other starting points
 
-For a controller on its own, use `new-core`. For hand-maintained projects, use the
+Use `new my-home --core` or `new my-home --bridge` for an editable example without
+questions. To work entirely in PlatformIO, start with the
 [controller example](https://github.com/labodj/lsh-core/tree/main/examples/multi-device-project)
 and
 [bridge example](https://github.com/labodj/lsh-bridge/tree/main/examples/basic-homie-bridge).
 The [reference profile](./REFERENCE_STACK.md) explains topics, recovery and network
 clicks. The [stack reference](./STACK_CONFIG.md) covers daily operations, override
-files, advanced firmware profiles and migration of existing installations.
+files, advanced firmware profiles and local libraries.

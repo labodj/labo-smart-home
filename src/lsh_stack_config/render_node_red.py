@@ -2,13 +2,27 @@
 
 from __future__ import annotations
 
+import json
+
 from .models import JsonObject
 from .render_common import json_object
 
 
-def render_node_red_flow(stack: JsonObject) -> list[JsonObject]:
+def node_red_settings(stack: JsonObject) -> JsonObject:
+    """Materialize the editor's flat fields only in the standalone Node-RED outputs."""
+    coordinator = json_object(stack["coordinator"])
+    options = dict(json_object(coordinator["options"]))
+    # The wrapper emits external actions through an output port.
+    options.pop("otherActorsTopic", None)
+    return {
+        **options,
+        **json_object(json_object(stack["nodeRed"])["lshLogic"]),
+        "systemConfigJson": json.dumps(coordinator["systemConfig"], indent=2),
+    }
+
+
+def render_node_red_flow(node_config: JsonObject) -> list[JsonObject]:
     """A disabled, importable flow; broker and credentials remain editor-owned."""
-    node_config = json_object(json_object(stack["nodeRed"])["lshLogic"])
     tab = "lsh-stack-flow"
     # Dynamic subscriptions use output four of the existing node; raw buffers work
     # with both JSON and MessagePack and preserve the Homie text messages intact.

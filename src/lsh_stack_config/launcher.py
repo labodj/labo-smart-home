@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +36,11 @@ def _zipapp_command() -> str | None:
     archive = Path(sys.argv[0])
     if archive.suffix != ".pyz" or not archive.is_file():
         return None
+    if archive.resolve().parent == Path.cwd().resolve():
+        for name in ("python", "python3"):
+            interpreter = shutil.which(name)
+            if interpreter and Path(interpreter).absolute() == Path(sys.executable):
+                return f"{name} {command_arg(archive.name)}"
     return f"{command_arg(Path(sys.executable))} {command_arg(archive.resolve())}"
 
 

@@ -18,6 +18,7 @@
 !.github/
 !.github/workflows/
 !.github/workflows/ci.yml
+!.github/workflows/compatibility.yml
 !.markdownlint-cli2.yaml
 !.prettierrc.json
 !package.json

@@ -21,7 +21,9 @@ def stack_command(
     config_base_dir: Path | None = None,
 ) -> str:
     """Return a command line for the current lsh-stack launcher."""
-    parts = [lsh_stack_command(), command_arg(command)]
+    # A saved guide must survive moving the project between machines.
+    launcher = "python lsh-stack.pyz" if config_base_dir is not None else lsh_stack_command()
+    parts = [launcher, command_arg(command)]
     if config is not None:
         path = absolute_path(config if isinstance(config, Path) else config.path)
         # Generated guides are executed from the installation root. Interactive

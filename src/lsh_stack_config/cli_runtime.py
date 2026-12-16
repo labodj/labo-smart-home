@@ -20,41 +20,30 @@ from .platformio_utils import read_platformio_config, section_refs
 PLATFORMIO_INSTALL_URL = "https://docs.platformio.org/en/latest/core/installation/"
 
 
-def bootstrap_core_project(config: StackConfig) -> int:
+def setup_platformio(config: StackConfig) -> list[str] | None:
+    """Check before writing any files and show the retry command for this project."""
+    try:
+        return required_platformio_invocation(dry_run=False)
+    except StackConfigError as exc:
+        sys.stderr.write(f"{exc}\nThen rerun: {stack_command('setup', config)}\n")
+        return None
+
+
+def bootstrap_core_project(config: StackConfig, platformio: list[str]) -> int:
     """Install lsh-core tools without compiling the bootstrap example device."""
     project = config.platformio.core_project or config.core.devices.parent
-    platformio = platformio_invocation()
-    if platformio is None:
-        setup_command = _setup_command(config)
-        sys.stderr.write(
-            "lsh-stack setup cannot install lsh-core because the PlatformIO CLI "
-            "is not available in this shell.\n"
-            f"Install PlatformIO Core ({PLATFORMIO_INSTALL_URL}), then run:\n"
-            f"  {setup_command}\n"
-            "Why: the dependency installation downloads lsh-core and exposes the stack "
-            "config generator; setup then compiles every selected firmware.\n"
-        )
-        return 1
-
     command = [*platformio, "pkg", "install", "-d", str(project)]
     for env in default_platformio_envs(project):
         command.extend(["-e", env])
 
     sys.stdout.write("Installing lsh-core generator (downloads may take several minutes).\n")
-    sys.stdout.write("running: " + format_command(command) + "\n")
-    sys.stdout.flush()
-    completed = subprocess.run(  # noqa: S603 - PlatformIO path is resolved.
-        command,
-        check=False,
-    )
-    if completed.returncode != 0:
+    result = run_or_print(command, dry_run=False)
+    if result:
         sys.stderr.write(
             "lsh-core dependency installation failed. Fix the PlatformIO error above, then "
-            f"rerun: {_setup_command(config)}\n"
+            f"rerun: {stack_command('setup', config)}\n"
         )
-    else:
-        sys.stdout.write("lsh-core generator installed; no firmware compiled yet.\n")
-    return int(completed.returncode)
+    return result
 
 
 def platformio_invocation() -> list[str] | None:
@@ -90,7 +79,7 @@ def required_platformio_invocation(*, dry_run: bool) -> list[str]:
         return invocation
     raise StackConfigError(
         "PlatformIO CLI is required to build firmware. Install PlatformIO Core from "
-        f"{PLATFORMIO_INSTALL_URL}; core/ota commands support --dry-run to inspect commands."
+        f"{PLATFORMIO_INSTALL_URL}"
     )
 
 
@@ -145,7 +134,7 @@ def bridge_ota_password_env(ota_config: Path) -> str | None:
 
 def default_platformio_envs(project: Path) -> list[str]:
     """Read the project's PlatformIO default environments."""
-    parser = read_platformio_config(project)
+    parser = read_platformio_config(project, include_generated=True)
     if parser is None:
         return []
     return section_refs(parser.get("platformio", "default_envs", fallback=""))
@@ -156,10 +145,6 @@ def format_command(command: list[str]) -> str:
     return " ".join(
         command_arg(_format_command_arg(index, arg)) for index, arg in enumerate(command)
     )
-
-
-def _setup_command(config: StackConfig) -> str:
-    return stack_command("setup", config)
 
 
 def _format_command_arg(index: int, arg: str) -> str:

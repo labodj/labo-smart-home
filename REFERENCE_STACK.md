@@ -3,20 +3,14 @@
 [Start here](./README.md#quick-start) · [Commands](./COMMANDS.md) ·
 [Examples](./examples/README.md) · [All guides](./DOCS.md)
 
-This document defines the current **public reference stack** for Labo Smart Home.
+**Start with a Core.** A button connected to the controller can toggle a relay on that
+board. Local inputs, actions and timers work with just the controller. Several
+independent controllers can share one `lsh_devices.toml` and ID lock.
 
-The base LSH protocol is intentionally transport-agnostic and role-oriented. The public
-stack documented here is the concrete profile implemented by the current repositories
-and used by the live installation.
-
-Read this page when you want one coherent cross-repo explanation before diving into
-repository-specific details. For the broader reading map, use [DOCS.md](./DOCS.md).
-
-If a controller announces an incompatible major live, the coordinator drops the old
-topology, state and affected pending clicks. It resumes after live v3 details followed
-by valid live state. Retained data can populate normal startup. A state arriving before
-topology requests both snapshots in order. An identical pending click request gets
-another ACK with the original deadline and targets.
+[Add a Bridge](./GETTING_STARTED.md#add-a-bridge-later) for MQTT and Homie. Choose one
+orchestration runtime if an action needs to reach another device. The diagrams below
+show the expanded installation. For a first local build, see the
+[quick start](./README.md#quick-start).
 
 ## Public Repositories
 
@@ -46,20 +40,10 @@ as a Node-RED node.
 +------------------+     +------------------+     +-------------+     +-----------------------------+
 ```
 
-The runtime path has three active peers. `lsh-protocol` sits beside them as the shared
-contract that keeps payload IDs, keys, and generated code aligned.
-
-```mermaid
-graph LR
-  Core["lsh-core<br/>Controller runtime"] <--> Bridge["lsh-bridge<br/>ESP32 bridge"]
-  Bridge <--> Broker["MQTT broker"]
-  Broker <--> Logic["labo-smart-home-coordinator<br/>Headless orchestration"]
-  Broker <--> NodeRed["node-red-contrib-lsh-logic<br/>Node-RED wrapper"]
-  Protocol["lsh-protocol<br/>Shared contract"] -. aligns .-> Core
-  Protocol -. aligns .-> Bridge
-  Protocol -. aligns .-> Logic
-  Protocol -. aligns .-> NodeRed
-```
+The leftmost box is the complete local system. Add the middle two for network access.
+The last box runs either the standalone Coordinator or LSH Logic in Node-RED. Both use
+the same orchestration library. `lsh-protocol` supplies shared definitions at build
+time.
 
 ## Responsibilities
 
@@ -95,7 +79,8 @@ proof that the downstream controller is currently alive.
 
 ## Bootstrap and Resync
 
-The reference stack uses a strict controller-authoritative resync model:
+The controller owns the topology and actuator state. The Bridge and Coordinator use this
+startup sequence.
 
 1. `lsh-core` finishes configuration and emits `BOOT`.
 2. `lsh-bridge` treats that `BOOT` as an instruction to stop trusting any runtime
@@ -201,6 +186,14 @@ sequenceDiagram
   Broker->>Logic: execute distributed action
 ```
 
+## Incompatible or delayed messages
+
+If a controller announces an incompatible major version, the Coordinator drops the old
+topology, state and affected pending clicks. It resumes after live v3 details followed
+by valid live state. Retained data can populate normal startup. A state arriving before
+topology requests both snapshots in order. An identical pending click request gets
+another ACK with the original deadline and targets.
+
 ## Next Steps
 
 If this model makes sense and you want to wire a first lab, continue with
@@ -217,34 +210,22 @@ A few design choices have stayed consistent through the years:
 - resource usage matters on both AVR and ESP32 targets
 - topology is treated as static between controller boots
 
-Since `lsh-core` v3.0.0, controller topology is configured from TOML and compiled into
-optimized static profiles. New adopters typically edit `lsh_devices.toml`; a device
-profile no longer needs hand-written C++ topology code or hand-maintained actuator ID
-lookup tables.
+Edit `lsh_devices.toml` for wiring and local actions. A PlatformIO build compiles that
+description into a static controller profile. With an ESP32 the additional
+`lsh_stack.toml` describes board, network and distributed actions. Controllers with the
+same Bridge profile share one ESP32 binary.
 
-The public stack composer adds the deployment layer on top of that controller profile.
-`lsh_stack.toml` keeps MQTT codec choices, Node-RED context exports and distributed
-network-click actor targets outside the firmware TOML, while still generating the
-bridge/coordinator contract and exact Node-RED node settings. It also emits PlatformIO
-fragments for per-device controller environments and stack-wide bridge firmware
-profiles. Bridges assigned the same profile share one binary, with device-specific
-uploads available as IDE targets.
-
-The [stack configuration reference](./STACK_CONFIG.md) covers per-device bridge
-profiles, Node-RED import, USB and OTA, template updates and switching between registry
-and local libraries. For a small controller-only project run
-`python lsh-stack.pyz new-core my-lsh-core` and build `core_panel` in the new directory.
+See the [stack configuration reference](./STACK_CONFIG.md) for per-device profiles,
+Node-RED import, USB, OTA, template updates and local libraries.
 
 ## Public History
 
-LSH did not begin as a clean public multi-repo design. Early versions were much more
-monolithic, and a lot of automation logic lived in large Node-RED flows. Over time, the
-project was split into reusable pieces: controller runtime, ESP32 bridge runtime,
-protocol source of truth, standalone coordinator and a thin Node-RED wrapper.
+LSH started with a local controller. An ESP32 Bridge added Homie, with Node-RED flows
+coordinating devices and exposing them to Home Assistant. Specialized nodes replaced
+repeated function nodes. The same logic now ships as independent npm packages so each
+integration can run inside or outside Node-RED.
 
-The repositories were published after years of real-world use, refactoring and cleanup.
-This repository remains the reference-stack entry point, not a runtime peer like
-`lsh-core` or `lsh-bridge`. Its active software surface is intentionally small: the
-`lsh-stack` composer and the quality gates around the public documentation and examples.
-Component release history still lives in the runtime repositories in the
-[repository list](./DOCS.md#public-repositories).
+The [protocol](https://github.com/labodj/lsh-protocol) is public so other controllers
+and bridges can implement the wire contract and check it against the same payloads. The
+[launcher](./README.md#quick-start) configures the reference devices. Each firmware
+project also builds on its own.

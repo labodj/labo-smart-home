@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import shutil
 import sys
 from pathlib import Path
@@ -14,17 +13,23 @@ from .cli_runtime import (
     subprocess_env_with_ota_password,
 )
 from .commands import stack_command
-from .deploy import bridge_usb_port, stack_build_plan
+from .deploy import bridge_usb_port
+from .development import project_tools
 from .errors import StackConfigError
 from .models import BridgeProfileSettings, JsonObject, StackConfig
 from .render import write_output_tree
-from .render_common import bridge_build_env, bridge_profiles_for_device, mqtt_device_name
+from .render_common import (
+    bridge_build_env,
+    bridge_devices,
+    bridge_profiles_for_device,
+    mqtt_device_name,
+)
 
 
 def select_bridge_profile(
     config: StackConfig, name: str | None, *, debug: bool
 ) -> BridgeProfileSettings:
-    """Select a configured profile; debug shorthand only uses known template pairs."""
+    """Pair release/debug base sections only within the same hardware family."""
     profiles = config.platformio.bridge_profiles
     selected = next((p for p in profiles if p.name == name or (name is None and p.default)), None)
     if selected is None:
@@ -35,18 +40,16 @@ def select_bridge_profile(
         )
     if not debug:
         return selected
-    pairs = {
-        "lsh_bridge_release": "lsh_bridge_debug",
-        "lsh_bridge_littlefs": "lsh_bridge_littlefs_debug",
-    }
-    if selected.base_env in pairs.values():
+    family, _, variant = selected.base_env.rpartition("_")
+    if family and variant == "debug":
         return selected
-    target = pairs.get(selected.base_env)
-    matches = [p for p in profiles if target is not None and p.base_env == target]
+    matches = [
+        p for p in profiles if family and variant == "release" and p.base_env == f"{family}_debug"
+    ]
     if len(matches) != 1:
         raise StackConfigError(
             "cannot safely choose a debug profile for this family; select --profile explicitly "
-            "without --debug. Migration profiles are always explicit."
+            "without --debug."
         )
     return matches[0]
 
@@ -101,7 +104,7 @@ def _operation_profile(
 
 def bridge_operation(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> int:
     """Build once per firmware, but require an explicit target/port for USB operations."""
-    plan = stack_build_plan(config, stack)
+    available = tuple(bridge_devices(stack))
     project = config.platformio.bridge_project or config.path.parent / "bridge"
     if args.action == "list":
         if (
@@ -113,22 +116,22 @@ def bridge_operation(args: argparse.Namespace, config: StackConfig, stack: JsonO
             or args.duration is not None
         ):
             raise StackConfigError("bridge list does not accept target/profile options.")
-        sys.stdout.write("devices: " + ", ".join(plan.bridge_devices) + "\n")
+        sys.stdout.write("devices: " + ", ".join(available) + "\n")
         sys.stdout.writelines(
             f"{p.name}{' (default)' if p.default else ''}: {bridge_build_env(config, p)}\n"
-            for p in plan.bridge_profiles
+            for p in config.platformio.bridge_profiles
         )
         return 0
     if args.action == "diagnose":
         if args.port or args.debug or args.profile:
             raise StackConfigError("bridge diagnose does not accept --port/--debug/--profile.")
-        devices = selected_devices(plan.bridge_devices, args.devices, all_devices=args.all_devices)
+        devices = selected_devices(available, args.devices, all_devices=args.all_devices)
         return _diagnose(args, config, stack, project, devices)
     if args.duration is not None:
         raise StackConfigError("--duration is only supported by bridge diagnose.")
-    profile = _operation_profile(args, config, plan.bridge_devices)
+    profile = _operation_profile(args, config, available)
     environment = bridge_build_env(config, profile)
-    port = _serial_port(args, config, plan.bridge_devices)
+    port = _serial_port(args, config, available)
     sys.stdout.write(f"bridge {args.action}: profile {profile.name}, environment {environment}\n")
     pio = required_platformio_invocation(dry_run=args.dry_run)
     if args.action == "monitor":
@@ -174,17 +177,7 @@ def _serial_port(
 
 
 def _diagnostic_tool(project: Path) -> Path:
-    libdeps = project / ".pio" / "libdeps"
-    candidates = sorted(libdeps.glob("*/lsh-bridge/tools/mqtt_diagnostics.py"))
-    for marker in sorted(libdeps.glob("*/lsh-bridge.pio-link")):
-        try:
-            link = json.loads(marker.read_text(encoding="utf-8"))
-            uri, cwd = link["spec"]["uri"], link["cwd"]
-            if isinstance(uri, str) and uri.startswith("symlink://"):
-                root = Path(uri.removeprefix("symlink://"))
-                candidates.append(Path(cwd) / root / "tools/mqtt_diagnostics.py")
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+    candidates = project_tools(project, "bridge", Path("tools/mqtt_diagnostics.py"))
     tool = next((p for p in candidates if p.is_file()), None)
     if tool is None:
         raise StackConfigError(
@@ -201,8 +194,8 @@ def _diagnose(
     project: Path,
     devices: list[str],
 ) -> int:
-    if config.deploy.bridge.ota is None:
-        raise StackConfigError("configure [deploy.bridge.ota] for MQTT connection settings.")
+    if config.broker is None:
+        raise StackConfigError("configure [broker] for MQTT connection settings.")
     uv = shutil.which("uv")
     if uv is None and not args.dry_run:
         raise StackConfigError("MQTT diagnostics require uv to run the shared lsh-bridge script.")

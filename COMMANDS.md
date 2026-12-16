@@ -3,29 +3,77 @@
 [First installation](./GETTING_STARTED.md) · [Examples](./examples/README.md) ·
 [Troubleshooting](./TROUBLESHOOTING.md)
 
-Open the folder containing `lsh_stack.toml`. If you remember one command, use this one.
+Open the Core folder containing `lsh_devices.toml` and `platformio.ini`, or the expanded
+installation containing `lsh_stack.toml`. The launcher also works from subdirectories.
+Select another project explicitly with `--config PATH`. In a terminal, running the
+archive with no arguments shows the current project or offers to create one. To inspect
+without any prompts, use
 
 ```bash
 python lsh-stack.pyz status
 ```
 
-Run `python lsh-stack.pyz commands` for your own device keys and profiles. In this guide
-replace `panel` with a key from the list. Use `py` on Windows or `python3` if needed. If
-a command is missing, [check the launcher version](./README.md#quick-start).
+Run `python lsh-stack.pyz commands` for your own device keys and profiles. The menu
+groups Bridges that share one build and previews USB and MQTT operations with
+`--dry-run`. In this guide replace `panel` with a key from the list. Use `py` on Windows
+or `python3` if needed. If a command is missing,
+[check the launcher version](./README.md#quick-start).
+
+## Start local
+
+Choose one way to start. The last two commands skip the wizard and create a one-button
+example that you can edit before building.
+
+| Goal                                            | Command                                     |
+| ----------------------------------------------- | ------------------------------------------- |
+| Choose the wiring, then optionally add a Bridge | `python lsh-stack.pyz new my-home`          |
+| Start with a local Core                         | `python lsh-stack.pyz new my-home --core`   |
+| Start with a Core and a Bridge                  | `python lsh-stack.pyz new my-home --bridge` |
+
+Use `setup` to build and `check --generated` to verify headers and the ID lock.
+
+To expand the existing Core, run these from its folder after the first setup.
+
+```bash
+python lsh-stack.pyz bridge add --dry-run
+python lsh-stack.pyz bridge add
+python lsh-stack.pyz setup
+```
+
+To connect only one of several Core controllers, use its key from the start. Run
+`python lsh-stack.pyz bridge add kitchen --dry-run` and
+`python lsh-stack.pyz bridge add kitchen`. Later, add another using
+`python lsh-stack.pyz bridge add hall`. Repeat `setup` after each expansion. With no
+names, `bridge add` leaves an existing installation unchanged.
 
 ## Inspect locally
 
-| Task                      | Command                              |
-| ------------------------- | ------------------------------------ |
-| Check configuration       | `python lsh-stack.pyz check`         |
-| Diagnose files and tools  | `python lsh-stack.pyz doctor`        |
-| List controllers          | `python lsh-stack.pyz core list`     |
-| List bridges and profiles | `python lsh-stack.pyz bridge list`   |
-| Inspect one device        | `python lsh-stack.pyz explain panel` |
+| Task                      | Command                                  |
+| ------------------------- | ---------------------------------------- |
+| Check configuration       | `python lsh-stack.pyz check`             |
+| Check generated files too | `python lsh-stack.pyz check --generated` |
+| Diagnose files and tools  | `python lsh-stack.pyz doctor`            |
+| List controllers          | `python lsh-stack.pyz core list`         |
+| List bridges and profiles | `python lsh-stack.pyz bridge list`       |
+| Inspect one device        | `python lsh-stack.pyz explain panel`     |
 
-Use `python lsh-stack.pyz status --verbose` for generator paths, dependency diagnostics
-and individual firmware locations. File counts only show what is present. Run `setup` to
-rebuild after changing the configuration.
+`check` validates the configuration without writing files. Once the Core generator is
+installed, you can run it before the first build. Add `--generated` to compare the files
+on disk, including Core headers and the ID lock. These checks work with or without a
+Bridge. `doctor` includes local timing and fallback advice even after you add a Bridge.
+`doctor --strict` also fails on warnings. Informational notes alone pass. `explain`
+shows pins, group members, timers and relay protection. Use
+`python lsh-stack.pyz explain panel --verbose` for the full build settings.
+
+Use `python lsh-stack.pyz status --verbose` for generator paths, dependencies and
+firmware locations. If an input is newer than the firmware and you have not built since
+the edit, build that component. A successful PlatformIO build may reuse a cached file
+with its original date. There is no need to repeat a successful build to change this
+date. Check the physical board separately.
+
+Several controllers can share one TOML. Changing one button also makes that file newer
+than the firmware of the other controllers. For a local edit, build only the affected
+controller. After changing common settings, build all affected profiles.
 
 ## Generate and compile
 
@@ -39,14 +87,34 @@ rebuild after changing the configuration.
 | Build the profile assigned to one bridge | `python lsh-stack.pyz bridge build panel` |
 
 Start with `setup` to install dependencies. These commands leave the boards untouched.
-See `generated/README.generated.md` for firmware paths and assigned profiles.
+For a local Core use `status` for firmware paths. Expanded projects also include
+`generated/README.generated.md` with assigned profiles.
+
+## Work with local libraries
+
+From a project beside the library checkouts, choose what to try. With no names, a switch
+applies to all firmware dependencies managed by LSH in this project.
+
+| Task                                                       | Command                                                                |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Show the selected sources                                  | `python lsh-stack.pyz dev status`                                      |
+| Build only the local controller code                       | `python lsh-stack.pyz dev local core`                                  |
+| Use a local Bridge and Homie                               | `python lsh-stack.pyz dev local bridge homie`                          |
+| Select everything from another directory without compiling | `python lsh-stack.pyz dev local --repositories-root ../src --no-build` |
+| Return just Homie to its registry version                  | `python lsh-stack.pyz dev release homie`                               |
+| Restore all declared versions                              | `python lsh-stack.pyz dev release`                                     |
+
+[Local checkouts and manual overrides](./STACK_CONFIG.md#local-libraries) also work for
+a single Core. For Node-RED use
+[two independent preview packages](./QUALITY_GATE.md#try-a-node-red-node).
 
 ## Check live devices
 
 Configure the [built-in MQTT settings](./STACK_CONFIG.md#bridge-uploads), run `generate`
 and install uv. A verification sends a service PING, waits for a connected, synchronized
 controller and compares its published state with Homie. A successful response cannot
-confirm physical wiring.
+confirm physical wiring. With `--all` a group shares one connection and one PING. Each
+Bridge must still provide its own fresh reply.
 
 | Task             | Command                                                    |
 | ---------------- | ---------------------------------------------------------- |
@@ -88,7 +156,9 @@ python lsh-stack.pyz ota panel --verify-mirror
 
 After replacing the launcher,
 [review changes](./STACK_CONFIG.md#updating-an-installation) and back up your
-installation before applying them.
+installation. In a standalone project the template commands inspect only the Core files.
+Edited files stay untouched. Keep `.lsh-stack/templates.json` with the project. Run
+`setup` again after applying changes.
 
 | Task                    | Command                                |
 | ----------------------- | -------------------------------------- |
