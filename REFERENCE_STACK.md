@@ -31,19 +31,20 @@ as a standalone daemon or embeddable Node.js core, or
 [`node-red-contrib-homie-home-assistant-discovery`](https://github.com/labodj/node-red-contrib-homie-home-assistant-discovery)
 as a Node-RED node.
 
-## Runtime Shape
+## How it works
 
-```text
-+------------------+     +------------------+     +-------------+     +-----------------------------+
-| lsh-core         |<--->| lsh-bridge       |<--->| MQTT broker |<--->| coordinator / Node-RED node |
-| Controllino side |     | ESP32 bridge     |     | transport   |     | orchestration               |
-+------------------+     +------------------+     +-------------+     +-----------------------------+
-```
+The Core runs local controls on its own. Add the ESP32 Bridge and an MQTT broker to
+share state and receive commands.
 
-The leftmost box is the complete local system. Add the middle two for network access.
-The last box runs either the standalone Coordinator or LSH Logic in Node-RED. Both use
-the same orchestration library. `lsh-protocol` supplies shared definitions at build
-time.
+<picture>
+  <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.webp">
+  <img src="./assets/how-it-works.webp"
+    alt="The Core switches a light locally. The optional Bridge adds MQTT.">
+</picture>
+
+For actions across controllers, run the Coordinator as a service or use LSH Logic in
+Node-RED. Both use the same library. Discovery can connect devices to Home Assistant
+independently. The protocol repository supplies shared definitions at build time.
 
 ## Responsibilities
 

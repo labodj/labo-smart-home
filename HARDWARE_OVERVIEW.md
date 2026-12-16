@@ -12,43 +12,20 @@ regulations for wiring. Have a qualified professional review the installation.
 
 ## Installation Pattern
 
-The live installation is built around multiple electrical panels, each centered on a
-**Controllino Maxi PLC** and an **ESP32 bridge**.
+Each controller has one **ESP32 Bridge**. The **Controllino Maxi** reads inputs
+and switches relays locally. The Bridge shares their state over Wi-Fi.
 
-At a high level, the controller handles field I/O and deterministic local behavior,
-while the ESP32 bridge exposes controller state over Wi-Fi through MQTT and Homie.
-
-```text
-12/24 VDC power supply
-        |
-        +-------------------------------> Controllino Maxi
-        |
-        +--> 5 V buck converter -------> ESP32 bridge
-
-Controllino front TTL interface
-        |
-        +--> 5 V / 3.3 V logic level shifter --> ESP32 UART
-
-Common ground shared by:
-  - Controllino
-  - buck converter
-  - logic level shifter
-  - ESP32 bridge
-```
+| Connection       | In this installation                                                            |
+| ---------------- | ------------------------------------------------------------------------------- |
+| Controller power | A 12 V or 24 V DC supply feeds the Controllino Maxi.                            |
+| Bridge power     | A buck converter provides 5 V from the same supply to the ESP32 board.          |
+| Serial data      | A logic level shifter connects the 5 V controller UART to the 3.3 V ESP32 UART. |
+| Common ground    | The controller, converter, level shifter and ESP32 share a ground reference.    |
 
 ## Representative Hardware Stack
 
-The recurring panel pattern uses a small set of building blocks:
-
-- a **Controllino Maxi** handling the field inputs and outputs
-- an **ESP32** acting as the Wi-Fi and MQTT bridge
-- a **12 VDC or 24 VDC power supply** feeding the controller side
-- a **5 V buck converter** that derives the ESP32 supply from the same DC source
-- a **3.3 V / 5 V logic level shifter** on the UART path between controller and bridge
-- **external USB extension leads** for bridge maintenance once the panel is closed
-
-Early prototypes used temporary jumper-style wiring on the controller-to-bridge path.
-Current revisions use more robust connector-based links. You can compare the
+The first prototypes used jumper wires between the controller and the Bridge.
+The installed units use connectors. Compare the
 [early panel](./assets/photos/early-build-panel-progress.webp),
 [cable bundle](./assets/photos/early-build-cable-bundle.webp) and
 [controller close-up](./assets/photos/early-build-controllino-closeup.webp) with the
@@ -56,41 +33,17 @@ finished installation below.
 
 ## Current Panel Snapshot
 
-Follow the signal path in the photograph using this bench reference:
+The controller and Bridge share the same enclosure. Short external USB leads
+allow access to the Bridge for firmware updates without opening the panel.
+Select the photo for a closer look.
 
-```text
-Button / relay ↔ Controllino Maxi ↔ UART level shifter ↔ ESP32 bridge
-                 5 V logic                              3.3 V logic
-```
-
-Confirm the UART pinout and supply requirements for your board variant before wiring.
-
-The image below shows a current panel from the live installation.
-
-<p>
-  <img
-    src="./assets/photos/current-panel-overview.webp"
-    alt="Current panel with Controllino Maxi and ESP32 bridge"
-    width="48%"
-  >
-</p>
-
-It is useful as a hardware reference because it shows three practical details from the
-real build:
-
-- the Controllino and ESP32 bridge live together inside the panel
-- the controller-to-bridge connection is no longer loose prototyping wiring
-- short external USB leads are kept available for bridge maintenance and firmware
-  flashing
+[![Controllino Maxi and ESP32 Bridge mounted in the panel](./assets/photos/current-panel-preview.webp)](./assets/photos/current-panel-overview.webp)
 
 ## Power Topology
 
-- A 12 VDC or 24 VDC power supply feeds the Controllino.
-- The same supply also feeds a buck converter that generates 5 V for the ESP32 bridge.
-- Ground is common across the controller and bridge sides.
-
-This keeps the controller power domain simple while allowing the ESP32 to run from a
-dedicated low-voltage rail derived from the same source.
+The panel uses one DC supply and a separate regulated rail for the ESP32 board.
+The board's supply voltage and its UART logic level are different. Confirm both
+and check the UART pinout for your board variant before wiring.
 
 ## Controller-to-Bridge Interface
 

@@ -6,13 +6,22 @@
   Labo Smart Home
 </h1>
 
+<p align="center">
+  <a href="https://github.com/labodj/labo-smart-home/releases/latest">
+    <img alt="Latest Release" src="https://img.shields.io/github/v/release/labodj/labo-smart-home">
+  </a>
+  <a href="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml">
+    <img alt="CI" src="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml/badge.svg">
+  </a>
+</p>
+
 Labo Smart Home (LSH) is open-source software for wired home automation. Its **Core**
 runs on a controller in your electrical panel, so **your wall switches work even when
 the network is down**.
 
 Use the guided setup to choose which light each button controls without writing code.
-You can change that choice later in a text file. The Core works on its own, with
-optional connections to Node-RED and Home Assistant.
+Change your mind later? Edit one line in a text file. Add an ESP32 Bridge when you want
+to connect to Node-RED or Home Assistant.
 
 **[Get started](#quick-start)** ·
 [Change a switch](./GETTING_STARTED.md#change-a-switch) ·
@@ -118,6 +127,12 @@ The **Bridge** is an ESP32 that connects a controller to your network. It sends 
 to an MQTT broker, a service that passes messages between devices and apps. Homie 5
 describes what each device can do.
 
+<p align="center">
+  <a href="https://homieiot.github.io/">
+    <img width="147" height="45" alt="Works with MQTT Homie" src="https://homieiot.github.io/img/works-with-homie.svg">
+  </a>
+</p>
+
 - **Connect a controller.** [Add a Bridge](./GETTING_STARTED.md#add-a-bridge-later) to
   the existing project. The Core already has a serial port ready for it.
 - **Link rooms.** Choose
@@ -127,12 +142,13 @@ describes what each device can do.
   [Set up discovery](./examples/README.md#see-your-lights-in-home-assistant) to turn the
   device descriptions published by the bridge into entities.
 
-![Wall buttons and relays connect to the Core. The optional Bridge links the Core to MQTT, room automation and Home Assistant.](./assets/how-it-works.webp)
+<picture>
+  <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.webp">
+  <img src="./assets/how-it-works.webp"
+    alt="The Core switches a light locally. The optional Bridge adds MQTT.">
+</picture>
 
 ## Find a guide or component
-
-[![Latest release](https://img.shields.io/github/v/release/labodj/labo-smart-home)](https://github.com/labodj/labo-smart-home/releases/latest)
-[![CI](https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml/badge.svg)](https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml)
 
 | I want to…                                  | Start here                                                                      |
 | ------------------------------------------- | ------------------------------------------------------------------------------- |
