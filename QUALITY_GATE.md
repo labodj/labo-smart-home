@@ -21,8 +21,9 @@ hardware-dependent checks have separate entry points.
   The launcher separates fast checks from the firmware job.
 - For release tags, full manual runs and changes with uncertain impact, keep all
   relevant targets. Build settings and mixed changes take the conservative path. Real
-  Node-RED editor tests use the installable packages. Core regeneration on Windows and
-  macOS is separate from the launcher's portable project test.
+  Node-RED editor tests use the installable packages. Both the Core and the launcher run
+  their regular suites on Linux. On Windows the Core regenerates an existing project and
+  checks its IDs. The launcher tests a portable installation separately.
 
 ## Conventions for npm-based checks
 
@@ -82,10 +83,10 @@ and a stale published state. The same check parses the command reference, checks
 Markdown links and runs the demo. When editing onboarding commands, update this test and
 the generated project guide together.
 
-Tag and manual **CI & Release** runs test a moved project on Windows and macOS. A manual
-run executes the full checks even when you select a tag. Only a version tag push can
-start publication. The portable test uses a real archive, runs without PlatformIO and
-compares the lock before and after expansion. On Linux it runs in the regular suite.
+Tag and manual **CI & Release** runs test a moved project on Windows. A manual run
+executes the full checks even when you select a tag. Only a version tag push can start
+publication. The portable test uses a real archive, runs without PlatformIO and compares
+the lock before and after expansion. On Linux it runs in the regular suite.
 
 ### Check the Coordinator and Node-RED together
 

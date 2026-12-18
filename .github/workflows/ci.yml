@@ -225,14 +225,10 @@ jobs:
           if-no-files-found: error
 
   desktop:
-    name: Portable launcher (${{ matrix.os }})
+    name: Portable launcher (Windows)
     if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
