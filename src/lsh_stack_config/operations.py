@@ -13,10 +13,12 @@ from .cli_runtime import (
     subprocess_env_with_ota_password,
 )
 from .commands import stack_command
+from .core_export import managed_core, project_core, run_core_tool
 from .deploy import bridge_usb_port
 from .development import project_tools
 from .errors import StackConfigError
 from .models import BridgeProfileSettings, JsonObject, StackConfig
+from .paths import DEFAULT_OUTPUT_DIR
 from .render import write_output_tree
 from .render_common import (
     bridge_build_env,
@@ -60,7 +62,7 @@ def selected_devices(
     """Require an explicit target set before any device operation."""
     if all_devices and devices:
         raise StackConfigError("choose DEVICE or --all, not both.")
-    selected = list(dict.fromkeys(available if all_devices else devices))
+    selected = list(dict.fromkeys(available if all_devices else (key.lower() for key in devices)))
     if not selected:
         raise StackConfigError("select at least one DEVICE or use --all; see bridge list.")
     unknown = set(selected) - set(available)
@@ -100,6 +102,19 @@ def _operation_profile(
     if len(groups) != 1:
         raise StackConfigError("bridge operation requires devices with the same firmware profile.")
     return next(iter(groups))
+
+
+def prepare_bridge_files(
+    config: StackConfig, stack: JsonObject, *, include_core: bool = False
+) -> dict[Path, str]:
+    """Persist local IDs before the first export, even when starting with the Bridge."""
+    output = config.path.parent / DEFAULT_OUTPUT_DIR
+    first_export = not (output / "lsh-stack-config.json").is_file()
+    if managed_core(config) and (include_core or first_export):
+        # PlatformIO fingerprints the include tree before running pre-build scripts.
+        # An empty first tree would invalidate every sibling build on the next run.
+        sys.stdout.write(run_core_tool(project_core(config)))
+    return write_output_tree(output, config, stack)
 
 
 def bridge_operation(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> int:
@@ -153,7 +168,7 @@ def bridge_operation(args: argparse.Namespace, config: StackConfig, stack: JsonO
         if port:
             command.extend(["--upload-port", port])
     if not args.dry_run:
-        write_output_tree(config.path.parent / "generated", config, stack)
+        prepare_bridge_files(config, stack)
     return run_or_print(command, dry_run=args.dry_run)
 
 
@@ -203,7 +218,7 @@ def _diagnose(
     settings = config.path.parent / "generated" / "bridge-ota.json"
     env = None
     if not args.dry_run:
-        write_output_tree(settings.parent, config, stack)
+        prepare_bridge_files(config, stack)
         env = subprocess_env_with_ota_password(settings, dry_run=False)
     # No passthrough of active/burst flags: this command is deliberately passive.
     return run_or_print(

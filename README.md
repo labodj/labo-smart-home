@@ -11,17 +11,22 @@
     alt="CI" src="https://github.com/labodj/labo-smart-home/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-Labo Smart Home (LSH) is open-source software for wired home automation. Its **Core**
-runs on a controller in your electrical panel, so **your wall switches work even when
-the network is down**.
+**Wired home automation that works offline.**
 
-Use the guided setup to choose which light each button controls without writing code.
-Change your mind later? Edit one line in a text file. Add an ESP32 Bridge when you want
-to connect to Node-RED or Home Assistant.
+Labo Smart Home (LSH) is open-source software for wired buttons, relays and indicators.
+The **Core** runs the local rules in your electrical panel. Pressing a button still
+switches its light when the network is down.
 
-**[Get started](#quick-start)** ·
-[Change a switch](./GETTING_STARTED.md#change-a-switch) ·
-[Add features](#add-optional-integrations)
+| Where are you starting? | First step                                                                                                        |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| New installation        | [Set up a Controllino Maxi](#quick-start) or [choose another board](./GETTING_STARTED.md#other-starting-points)   |
+| Existing installation   | [Change a button, group or timer](./GETTING_STARTED.md#change-a-switch) in the saved project                      |
+| Just one component      | [Build firmware independently](#prefer-to-skip-the-wizard) or [choose an integration](#add-optional-integrations) |
+
+**Core → Bridge → Node-RED** is the guided path. Stop at the first light, add MQTT when
+you need it, or use the
+[protocol and test vectors](https://github.com/labodj/lsh-protocol) to implement your
+own device.
 
 ## Quick Start
 
@@ -31,6 +36,7 @@ hardware. This example uses a Controllino Maxi.
 1. Install [Python 3.11 or newer](https://www.python.org/downloads/) to run the setup
    tool and [PlatformIO](https://platformio.org/install) to build the firmware. The
    PlatformIO extension for VS Code works too.
+   [Check your setup on Windows, macOS or Linux](./GETTING_STARTED.md#check-your-tools).
 2. Save the setup tool
    [lsh-stack.pyz](https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz)
    in an empty folder. Open a terminal there. In VS Code, open the folder and choose
@@ -78,10 +84,10 @@ status. Outside a project the same command opens the wizard in a terminal. See
 For a ready-made local project, run `python lsh-stack.pyz new my-home --core`. Replace
 `--core` with `--bridge` to include the optional ESP32 network adapter.
 
-Already use PlatformIO? Open a copy of the
-[Core example](https://github.com/labodj/lsh-core/tree/main/examples/one-button) or the
-[Bridge example](https://github.com/labodj/lsh-bridge/tree/main/examples/basic-homie-bridge)
-and select **Build**. Each project works independently of this setup tool.
+Already use PlatformIO?
+[Pick a standalone project](./GETTING_STARTED.md#other-starting-points) for Controllino
+Maxi, Arduino Mega 2560, Uno, Nano or ESP32. Open the extracted folder and select
+**Build**. Each project has its own `platformio.ini`.
 
 ## What do I need?
 
@@ -130,12 +136,21 @@ describes what each device can do.
 
 - **Connect a controller.** [Add a Bridge](./GETTING_STARTED.md#add-a-bridge-later) to
   the existing project. The Core already has a serial port ready for it.
-- **Link rooms.** Choose
-  [one coordinator](./GETTING_STARTED.md#choose-one-orchestration-runtime), either a
-  standalone service or a Node-RED flow.
-- **See lights in Home Assistant.**
-  [Set up discovery](./examples/README.md#see-your-lights-in-home-assistant) to turn the
-  device descriptions published by the bridge into entities.
+- **Link rooms in Node-RED.**
+  [Import the first flow](./GETTING_STARTED.md#choose-one-orchestration-runtime) or
+  update an existing LSH Logic node.
+  [Try a long press across rooms](./examples/README.md#control-another-room).
+- **Use npm directly.** The
+  [Coordinator](https://www.npmjs.com/package/labo-smart-home-coordinator) offers the
+  same routing as a service or library. Choose one coordinator for each installation.
+- **See devices in Home Assistant.**
+  [Discovery in Node-RED](./examples/README.md#see-your-lights-in-home-assistant) and
+  the
+  [Discovery npm package](https://www.npmjs.com/package/homie-home-assistant-discovery)
+  also work with other Homie devices.
+- **Build a Homie device.** Use the
+  [Homie firmware library](https://github.com/labodj/homie-esp8266) independently of the
+  LSH controller and Bridge.
 
 <picture>
   <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.webp">

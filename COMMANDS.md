@@ -62,7 +62,8 @@ installed, you can run it before the first build. Add `--generated` to compare t
 on disk, including Core headers and the ID lock. These checks work with or without a
 Bridge. `doctor` includes local timing and fallback advice even after you add a Bridge.
 `doctor --strict` also fails on warnings. Informational notes alone pass. `explain`
-shows pins, group members, timers and relay protection. Use
+shows the selected Core generator's explanation. Recent Core versions include named
+group members, effective actions and where each hold threshold comes from. Use
 `python lsh-stack.pyz explain panel --verbose` for the full build settings.
 
 Use `python lsh-stack.pyz status --verbose` for generator paths, dependencies and
@@ -71,9 +72,16 @@ the edit, build that component. A successful PlatformIO build may reuse a cached
 with its original date. There is no need to repeat a successful build to change this
 date. Check the physical board separately.
 
-Several controllers can share one TOML. Changing one button also makes that file newer
-than the firmware of the other controllers. For a local edit, build only the affected
-controller. After changing common settings, build all affected profiles.
+Several controllers can share one TOML. Before regenerating, `status` compares the
+expected output with the files on disk. A local edit can point to just one Core. A
+change to the Bridge profile or coordinator rules has separate instructions. When only
+timestamps are available, use your edit to decide what needs a build. The date of the
+common TOML alone cannot identify a controller.
+
+A network press without a destination triggers a warning. If you use an external
+coordinator, check that it handles the press. Normal checks and builds remain available.
+`doctor --strict` reports a failure until the local configuration accounts for the
+press.
 
 ## Generate and compile
 
@@ -154,11 +162,11 @@ python lsh-stack.pyz ota panel --verify-mirror
 
 ## Maintain project templates
 
-After replacing the launcher,
-[review changes](./STACK_CONFIG.md#updating-an-installation) and back up your
-installation. In a standalone project the template commands inspect only the Core files.
-Edited files stay untouched. Keep `.lsh-stack/templates.json` with the project. Run
-`setup` again after applying changes.
+Keep the original folder intact. On a copy, replace the launcher and
+[review changes](./STACK_CONFIG.md#updating-an-installation) before applying them. In a
+standalone project the template commands inspect only the Core files. Edited files stay
+untouched. Keep `.lsh-stack/templates.json` with the project. Run `setup` again after
+applying changes.
 
 | Task                    | Command                                |
 | ----------------------- | -------------------------------------- |

@@ -32,7 +32,9 @@ def render_node_red_flow(node_config: JsonObject) -> list[JsonObject]:
             "type": "tab",
             "label": "LSH Stack",
             "disabled": True,
-            "info": "Select a broker in both MQTT nodes before enabling this flow.",
+            "info": "New installation only. Select the same broker in both MQTT nodes "
+            "before enabling this flow. For an existing LSH Logic node, use "
+            "Import Stack Config on that node and keep its connections.",
         },
         {
             "id": "lsh-stack-logic",

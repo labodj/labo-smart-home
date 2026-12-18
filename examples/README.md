@@ -113,8 +113,16 @@ type = "long"
 actors = [{ device = "panel", actuators = ["light"] }]
 ```
 
-Run `python lsh-stack.pyz setup` and install the updated controller firmware. Start
-**one** [coordination runtime](../GETTING_STARTED.md#choose-one-orchestration-runtime).
+Run `python lsh-stack.pyz setup` and install the updated controller firmware. Use
+**one** coordinator. With Node-RED,
+[import the disabled flow or update your existing LSH Logic node](../GETTING_STARTED.md#first-node-red-flow).
+A tap switches the hall lamp locally. Hold the button to toggle the other room's light.
+If only taps work, check both devices with `bridge verify --all` after
+[configuring the broker](../STACK_CONFIG.md#bridge-uploads). Check for a stale flow or
+missing coordinator.
+
+### Use the npm service directly
+
 For the standalone service, validate the generated settings offline.
 
 ```bash
@@ -128,31 +136,23 @@ computer, use
 npx labo-smart-home-coordinator --broker mqtt://localhost:1883 --stack generated/lsh-stack-config.json
 ```
 
-Alternatively
-[import the Node-RED flow or update your existing LSH Logic node](../GETTING_STARTED.md#choose-one-orchestration-runtime).
-A tap switches the hall lamp locally. Hold the button to toggle the other room's light.
-If only taps work, check both devices with `bridge verify --all` after
-[configuring the broker](../STACK_CONFIG.md#bridge-uploads). Check for a stale flow or
-missing coordinator. Next,
-[show both rooms in Home Assistant](#see-your-lights-in-home-assistant).
-
 ## See your lights in Home Assistant
 
 Use provisioned bridges and Home Assistant's MQTT integration with discovery enabled on
 the same broker. This step works without the coordinator. Check for `ready` on
-`homie/5/panel/$state`. With Node.js and the same local test broker, start the
+`homie/5/panel/$state`. In Node-RED, follow the
+[Discovery node example](https://github.com/labodj/node-red-contrib-homie-home-assistant-discovery#quick-start).
+If you prefer npm, use the same local test broker and the
 [standalone discovery service](https://github.com/labodj/homie-home-assistant-discovery).
 
 ```bash
 npx homie-home-assistant-discovery --broker mqtt://localhost:1883
 ```
 
-For an existing Node-RED system, use the
-[discovery node](https://github.com/labodj/node-red-contrib-homie-home-assistant-discovery)
-instead. In Home Assistant, open the MQTT integration and find the relay entity. Press
-the wall button and watch the state change. If the device is missing, check the broker
-address, discovery prefix and Homie descriptions. For other broker addresses and
-authentication use the discovery project's own guide.
+In Home Assistant, open the MQTT integration and find the relay entity. Press the wall
+button and watch the state change. If the device is missing, check the broker address,
+discovery prefix and Homie descriptions. For other broker addresses and authentication
+use the discovery project's own guide.
 
 ### Where to go next
 

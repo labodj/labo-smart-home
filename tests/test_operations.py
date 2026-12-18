@@ -23,12 +23,36 @@ def _local_repositories(root: Path) -> Path:
         path = root / name
         path.mkdir(parents=True)
         (path / "library.json").write_text(
-            json.dumps({"name": "homie-v5" if name == "homie-esp8266" else name})
+            json.dumps(
+                {"version": "6.0.0", "name": "homie-v5" if name == "homie-esp8266" else name}
+            )
         )
     tool = root / "lsh-core" / "tools" / "generate_lsh_static_config.py"
     tool.parent.mkdir()
     tool.touch()
     return tool
+
+
+@pytest.mark.parametrize("mode", ["core", "bridge"])
+def test_dev_can_detach_an_incompatible_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A checkout can change branches after it was linked."""
+    root = tmp_path / "home"
+    scaffold.write_starter(root, mode=mode)
+    repo = tmp_path / "repos"
+    _local_repositories(repo)
+    monkeypatch.chdir(root)
+    monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
+    select = ["dev", "local", "core", "--repositories-root", str(repo), "--no-build"]
+    assert cli.main(select) == 0
+    (repo / "lsh-core/library.json").write_text('{"name":"lsh-core","version":"7.0.0"}')
+    link = (root if mode == "core" else root / "core") / "platformio.local.lsh.ini"
+    assert cli.main(["dev", "status"]) == 0
+    assert cli.main(["dev", "release", "core", "--no-build"]) == 0
+    assert not link.exists()
+    assert cli.main(select) == 2
+    assert not link.exists()
 
 
 def test_dev_selects_libraries_independently(

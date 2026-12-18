@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ipaddress
-import math
 import re
 import tomllib
 from collections.abc import Sequence
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Literal, NoReturn, cast
 
 from .controller_contract import MQTT_MAX_TOPIC_BYTES, managed_define
+from .core_export import check_core_format
 from .errors import StackConfigError
 from .models import (
     DEFAULT_BRIDGE_PROFILES,
@@ -34,22 +34,22 @@ from .models import (
     PlatformioSettings,
     StackConfig,
 )
-from .paths import absolute_path
+from .paths import absolute_path, expand_home
 from .platformio_utils import project_core_profiles
 
 TomlTable = dict[str, object]
 
-_DURATION_RE = re.compile(r"^(?P<value>[0-9]+(?:\.[0-9]+)?)(?P<unit>ms|s|m|h)$")
+_DURATION_RE = re.compile(r"([0-9]+)(ms|s|m|h)")
+_DURATION_MS = {"ms": 1, "s": 1000, "m": 60_000, "h": 3_600_000}
 _CONTEXT_VALUES = {"none", "flow", "global"}
 _NODE_RED_ACTOR_CONTEXT_VALUES = {"flow", "global"}
 _MQTT_CODECS = {"auto", "json", "msgpack"}
 _CLICK_TYPES = {"long", "super_long"}
 _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_SOURCE_PART_COUNT = 2
 _UINT8_MAX = 255
 # The coordinator waits for retained data before requesting a BOOT replay.
 _STARTUP_BOOT_DELAY_MS = 500
-_STACK_VERSION = 2
+_STACK_VERSION = 3
 _MAX_TIMER_MS = 2_147_483_647
 
 
@@ -97,6 +97,9 @@ def load_stack_config(path: Path, *, core_only: bool = False) -> StackConfig:
 
 def parse_stack_config(source: Path, raw: TomlTable, *, core_only: bool = False) -> StackConfig:
     """Normalize a loaded or proposed project before any files are written."""
+    version = raw.get("schema_version")
+    if type(version) is not int or version != _STACK_VERSION:
+        _fail(f"{source} requires integer schema_version = {_STACK_VERSION}.")
     core = _parse_core(_table(raw.get("core", {}), "core"), source.parent)
     platformio = _parse_platformio(
         _table(raw.get("platformio", {}), "platformio"),
@@ -122,21 +125,20 @@ def parse_stack_config(source: Path, raw: TomlTable, *, core_only: bool = False)
         },
         "root",
     )
-    if (
-        _int(raw.get("schema_version", _STACK_VERSION), "schema_version", minimum=1)
-        != _STACK_VERSION
-    ):
-        _fail("schema_version must be 2. See the release notes before upgrading lsh_stack.toml.")
+    coordinator = _parse_coordinator(_table(raw.get("coordinator", {}), "coordinator"))
+    clicks = _parse_network_clicks(raw.get("network_clicks", []))
     return StackConfig(
         path=source,
         core=core,
         mqtt=_parse_mqtt(_table(raw.get("mqtt", {}), "mqtt")),
-        coordinator=_parse_coordinator(_table(raw.get("coordinator", {}), "coordinator")),
-        node_red=_parse_node_red(_table(raw.get("node_red", {}), "node_red")),
+        coordinator=coordinator,
+        node_red=_parse_node_red(
+            _table(raw.get("node_red", {}), "node_red"), coordinator.other_devices_prefix, clicks
+        ),
         platformio=platformio,
         broker=_parse_broker(_table(raw["broker"], "broker")) if "broker" in raw else None,
         bridge=_parse_bridge(_table(raw.get("bridge", {}), "bridge")),
-        network_clicks=_parse_network_clicks(raw.get("network_clicks", [])),
+        network_clicks=clicks,
     )
 
 
@@ -144,10 +146,9 @@ def _parse_core(table: TomlTable, base_dir: Path) -> CoreSettings:
     reader = _TomlReader(table, "core")
     reader.reject_unknown({"devices", "tool", "selected_devices"})
     devices = reader.path_value("devices", "lsh_devices.toml", base_dir)
+    check_core_format(devices)
     tool = reader.optional_path("tool", base_dir)
-    selected_devices_list = _string_list(table.get("selected_devices", []), "core.selected_devices")
-    _reject_duplicates(selected_devices_list, "core.selected_devices")
-    selected_devices = tuple(selected_devices_list)
+    selected_devices = _device_selection(table, "core")
     return CoreSettings(devices=devices, tool=tool, selected_devices=selected_devices)
 
 
@@ -173,6 +174,21 @@ def _parse_mqtt(table: TomlTable) -> MqttSettings:
     )
 
 
+def _context_path(raw: object, path: str) -> str:
+    """Every segment maps to one property in a Node-RED context store."""
+    value = _required_string(raw, path)
+    for part in value.split("."):
+        if not _is_context_id(part):
+            _fail(f"{path} must use simple names separated by dots, e.g. lsh.state.")
+    return value
+
+
+def _is_context_id(value: str) -> bool:
+    return value not in {"__proto__", "constructor", "prototype"} and bool(
+        re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_-]*", value)
+    )
+
+
 def _parse_coordinator(table: TomlTable) -> CoordinatorSettings:
     _reject_unknown(
         table,
@@ -193,29 +209,28 @@ def _parse_coordinator(table: TomlTable) -> CoordinatorSettings:
         if "other_actors_topic" in table and table["other_actors_topic"] is not None
         else None
     )
+    defaults = CoordinatorSettings()
+
+    def seconds(key: str, default: float) -> float:
+        if key not in table:
+            return default
+        milliseconds = _duration_ms(table[key], f"coordinator.{key}")
+        value = milliseconds / 1000
+        if round(value * 1000) != milliseconds:
+            _fail(f"coordinator.{key} loses millisecond precision in JSON seconds.")
+        return value
+
     settings = CoordinatorSettings(
-        other_devices_prefix=_required_string(
-            table.get("other_devices_prefix", "other_devices"),
+        other_devices_prefix=_context_path(
+            table.get("other_devices_prefix", defaults.other_devices_prefix),
             "coordinator.other_devices_prefix",
         ),
-        click_timeout=_duration_seconds(table.get("click_timeout", 2), "coordinator.click_timeout"),
-        click_cleanup_interval=_duration_seconds(
-            table.get("click_cleanup_interval", 30),
-            "coordinator.click_cleanup_interval",
-        ),
-        watchdog_interval=_duration_seconds(
-            table.get("watchdog_interval", 60),
-            "coordinator.watchdog_interval",
-        ),
-        interrogate_threshold=_duration_seconds(
-            table.get("interrogate_threshold", 120),
-            "coordinator.interrogate_threshold",
-        ),
-        ping_timeout=_duration_seconds(table.get("ping_timeout", 3), "coordinator.ping_timeout"),
-        initial_state_timeout=_duration_seconds(
-            table.get("initial_state_timeout", 2),
-            "coordinator.initial_state_timeout",
-        ),
+        click_timeout=seconds("click_timeout", defaults.click_timeout),
+        click_cleanup_interval=seconds("click_cleanup_interval", defaults.click_cleanup_interval),
+        watchdog_interval=seconds("watchdog_interval", defaults.watchdog_interval),
+        interrogate_threshold=seconds("interrogate_threshold", defaults.interrogate_threshold),
+        ping_timeout=seconds("ping_timeout", defaults.ping_timeout),
+        initial_state_timeout=seconds("initial_state_timeout", defaults.initial_state_timeout),
         other_actors_topic=other_actors_topic,
     )
     # Node.js schedules out-of-range delays at 1 ms. Only these values are
@@ -228,10 +243,11 @@ def _parse_coordinator(table: TomlTable) -> CoordinatorSettings:
     ):
         if not 1 <= getattr(settings, field) * 1000 <= _MAX_TIMER_MS:
             _fail(f"coordinator.{field} must fit a Node.js timer (1 to {_MAX_TIMER_MS} ms).")
+    # Compare whole milliseconds so an exact fit cannot drift past the limit.
     startup_ms = (
         _STARTUP_BOOT_DELAY_MS
-        + settings.initial_state_timeout * 1000
-        + settings.ping_timeout * 1000
+        + round(settings.initial_state_timeout * 1000)
+        + round(settings.ping_timeout * 1000)
     )
     if startup_ms > _MAX_TIMER_MS:
         _fail(
@@ -240,7 +256,9 @@ def _parse_coordinator(table: TomlTable) -> CoordinatorSettings:
     return settings
 
 
-def _parse_node_red(table: TomlTable) -> NodeRedSettings:
+def _parse_node_red(
+    table: TomlTable, prefix: str, clicks: tuple[NetworkClick, ...]
+) -> NodeRedSettings:
     _reject_unknown(
         table,
         {
@@ -259,12 +277,12 @@ def _parse_node_red(table: TomlTable) -> NodeRedSettings:
             table.get("expose_state_context", "global"),
             "node_red.expose_state_context",
         ),
-        expose_state_key=_required_string(
+        expose_state_key=_context_path(
             table.get("expose_state_key", "lsh_state"),
             "node_red.expose_state_key",
         ),
         export_topics=_context(table.get("export_topics", "flow"), "node_red.export_topics"),
-        export_topics_key=_required_string(
+        export_topics_key=_context_path(
             table.get("export_topics_key", "lsh_topics"),
             "node_red.export_topics_key",
         ),
@@ -272,7 +290,7 @@ def _parse_node_red(table: TomlTable) -> NodeRedSettings:
             table.get("expose_config_context", "global"),
             "node_red.expose_config_context",
         ),
-        expose_config_key=_required_string(
+        expose_config_key=_context_path(
             table.get("expose_config_key", "lsh_config"),
             "node_red.expose_config_key",
         ),
@@ -285,7 +303,12 @@ def _parse_node_red(table: TomlTable) -> NodeRedSettings:
             ),
         ),
     )
-    destinations: dict[tuple[str, str], str] = {}
+    # Each helper stores state and optional metadata below its actor ID.
+    destinations = {
+        f"{settings.other_actors_context}.{prefix}.{name}": "external actor"
+        for click in clicks
+        for name in click.other_actors
+    }
     for scope, key, field in (
         (settings.expose_state_context, settings.expose_state_key, "expose_state_key"),
         (settings.export_topics, settings.export_topics_key, "export_topics_key"),
@@ -293,11 +316,14 @@ def _parse_node_red(table: TomlTable) -> NodeRedSettings:
     ):
         if scope == "none":
             continue
-        if previous := destinations.get((scope, key)):
-            _fail(
-                f"node_red.{field} and {previous} both write {scope}.{key}. Choose distinct keys."
-            )
-        destinations[scope, key] = field
+        target = f"{scope}.{key}"
+        for other, previous in destinations.items():
+            if target == other or target.startswith(other + ".") or other.startswith(target + "."):
+                _fail(
+                    f"node_red.{field} and {previous} overlap at {target} and {other}. "
+                    "Choose separate keys."
+                )
+        destinations[target] = field
     return settings
 
 
@@ -379,6 +405,17 @@ def _parse_bridge_profile(raw: object, index: int) -> BridgeProfileSettings:
     )
 
 
+def _device_selection(table: TomlTable, section: str) -> tuple[str, ...]:
+    if "selected_devices" not in table:
+        return ()
+    path = f"{section}.selected_devices"
+    keys = tuple(key.lower() for key in _string_list(table["selected_devices"], path))
+    if not keys:
+        _fail(f"{path} must list at least one Core key, or omit it for all.")
+    _reject_duplicates(keys, path)
+    return keys
+
+
 def _bridge_targets(raw_devices: TomlTable) -> tuple[BridgeDeployTarget, ...]:
     devices: list[BridgeDeployTarget] = []
     for device, raw_target in raw_devices.items():
@@ -393,7 +430,7 @@ def _bridge_targets(raw_devices: TomlTable) -> tuple[BridgeDeployTarget, ...]:
             _fail(f"bridge.devices.{device}.profiles must be nonempty and unique.")
         devices.append(
             BridgeDeployTarget(
-                device=_required_string(device, f"bridge.devices.{device}"),
+                device=_required_string(device, f"bridge.devices.{device}").lower(),
                 usb_port=(
                     _required_string(target["usb_port"], f"bridge.devices.{device}.usb_port")
                     if "usb_port" in target
@@ -402,6 +439,7 @@ def _bridge_targets(raw_devices: TomlTable) -> tuple[BridgeDeployTarget, ...]:
                 profiles=tuple(profiles),
             )
         )
+    _reject_duplicates([entry.device for entry in devices], "bridge.devices")
     return tuple(devices)
 
 
@@ -456,13 +494,18 @@ def _parse_broker(table: TomlTable) -> BrokerSettings:
     key = _optional_string(table, "tls_keyfile", "broker")
     if key and not cert:
         _fail("broker.tls_keyfile requires tls_certfile.")
+    timeout = None
+    if "timeout" in table:
+        timeout, remainder = divmod(_duration_ms(table["timeout"], "broker.timeout"), 1000)
+        if remainder:
+            _fail("broker.timeout must be a whole number of seconds, e.g. '30s'.")
     return BrokerSettings(
         host=host,
         port=_int(table.get("port", 1883), "broker.port", minimum=1, maximum=65535),
         username=username,
         username_env=username_env,
         password_env=password_env,
-        timeout=_int(table["timeout"], "broker.timeout", minimum=1) if "timeout" in table else None,
+        timeout=timeout,
         tls_cacert=_optional_string(table, "tls_cacert", "broker"),
         tls_certfile=cert,
         tls_keyfile=key,
@@ -483,6 +526,9 @@ def _parse_bridge(table: TomlTable) -> BridgeSettings:
             "board",
             "rx_pin",
             "tx_pin",
+            "max_rx_bytes_per_loop",
+            "msgpack_frame_idle_timeout",
+            "bootstrap_request_interval",
             "selected_devices",
             "usb_port_template",
             "devices",
@@ -503,15 +549,18 @@ def _parse_bridge(table: TomlTable) -> BridgeSettings:
         if rx == tx:
             _fail("The Bridge serial RX and TX pins must be different.")
 
-    selected = _string_list(table.get("selected_devices", []), "bridge.selected_devices")
-    if not selected and "selected_devices" in table:
-        _fail("bridge.selected_devices must list at least one Core key, or omit it for all.")
-    _reject_duplicates(selected, "bridge.selected_devices")
     return BridgeSettings(
         board=board,
         rx_pin=rx,
         tx_pin=tx,
-        selected_devices=tuple(selected),
+        max_rx_bytes_per_loop=_int(
+            table["max_rx_bytes_per_loop"], "bridge.max_rx_bytes_per_loop", minimum=1, maximum=65535
+        )
+        if "max_rx_bytes_per_loop" in table
+        else None,
+        msgpack_frame_idle_timeout_ms=_bridge_duration(table, "msgpack_frame_idle_timeout"),
+        bootstrap_request_interval_ms=_bridge_duration(table, "bootstrap_request_interval"),
+        selected_devices=_device_selection(table, "bridge"),
         usb_port_template=_usb_port_template(table["usb_port_template"])
         if "usb_port_template" in table
         else None,
@@ -539,9 +588,11 @@ def _parse_defines(table: TomlTable) -> dict[str, DefineValue]:
 def _parse_bridge_build_flags(raw: object) -> tuple[str, ...]:
     flags = _string_list(raw, "bridge.build_flags")
     # Check split tokens too, for example ["-D", "CONFIG_MAX_BUTTONS=1"].
-    for name in re.findall(r"(?:^|\s)-[DU]\s*([A-Za-z_][A-Za-z0-9_]*)", " ".join(flags)):
+    for name in re.findall(
+        r"""(?:^|\s)["']?-[DU]\s*["']?([A-Za-z_][A-Za-z0-9_]*)""", " ".join(flags)
+    ):
         if managed_define(name):
-            _fail(f"bridge.build_flags: use [mqtt] or [bridge.defines] for {name}.")
+            _fail(f"bridge.build_flags cannot override {name}. Remove the raw flag.")
     return tuple(flags)
 
 
@@ -558,6 +609,15 @@ def _define_value(raw: object, path: str) -> DefineValue:
     return _fail(f"{path} must be a string, integer or boolean.")
 
 
+def _external_actor_ids(raw: object, path: str) -> tuple[str, ...]:
+    actors = _string_list(raw, path)
+    for index, name in enumerate(actors):
+        if not _is_context_id(name):
+            _fail(f"{path}[{index}] must be a simple ID such as living_room.")
+    _reject_duplicates(actors, path)
+    return tuple(actors)
+
+
 def _parse_network_clicks(raw: object) -> tuple[NetworkClick, ...]:
     if not isinstance(raw, list):
         _fail("network_clicks must be an array of tables.")
@@ -570,14 +630,15 @@ def _parse_network_clicks(raw: object) -> tuple[NetworkClick, ...]:
         _reject_unknown(table, {"source", "type", "actors", "other_actors"}, path)
         source = _required_string(table.get("source"), f"{path}.source")
         source_device, source_button = _split_source(source, f"{path}.source")
-        click_type = _choice(table.get("type", "long"), _CLICK_TYPES, f"{path}.type")
+        if "type" not in table:
+            _fail(f"{path}.type is required. Choose 'long' or 'super_long'.")
+        click_type = _choice(table["type"], _CLICK_TYPES, f"{path}.type")
         actors = tuple(
             _parse_actor(actor, f"{path}.actors")
             for actor in _array(table.get("actors", []), f"{path}.actors")
         )
-        other_actors = tuple(_string_list(table.get("other_actors", []), f"{path}.other_actors"))
+        other_actors = _external_actor_ids(table.get("other_actors", []), f"{path}.other_actors")
         _reject_duplicates([actor.device for actor in actors], f"{path}.actors.device")
-        _reject_duplicates(list(other_actors), f"{path}.other_actors")
         if not actors and not other_actors:
             _fail(f"{path} must define at least one target in actors or other_actors.")
         click_key = (source_device, source_button, click_type)
@@ -603,8 +664,10 @@ def _parse_network_clicks(raw: object) -> tuple[NetworkClick, ...]:
 def _parse_actor(raw: object, path: str) -> ActorTarget:
     table = _table(raw, path)
     _reject_unknown(table, {"device", "actuators"}, path)
-    device = _required_string(table.get("device"), f"{path}.device")
-    actuators_raw = table.get("actuators", "all")
+    device = _required_string(table.get("device"), f"{path}.device").lower()
+    if "actuators" not in table:
+        _fail(f"{path}.actuators is required. Choose 'all' or a non-empty list of relays.")
+    actuators_raw = table["actuators"]
     if actuators_raw == "all":
         actuators: Literal["all"] | tuple[ActuatorRef, ...] = "all"
     else:
@@ -619,37 +682,31 @@ def _parse_actor(raw: object, path: str) -> ActorTarget:
 
 
 def _split_source(value: str, path: str) -> tuple[str, str]:
-    parts = value.split(".")
-    if len(parts) != _SOURCE_PART_COUNT or not all(parts):
+    device, _, button = value.rpartition(".")
+    if not device or not _IDENTIFIER_RE.fullmatch(button):
         _fail(f"{path} must use the form '<device>.<button>'.")
-    return parts[0], parts[1]
+    return device.lower(), button
 
 
-def _duration_seconds(raw: object, path: str) -> float:
-    if isinstance(raw, bool):
-        _fail(f"{path} must be a positive duration.")
-    if isinstance(raw, int | float):
-        try:
-            value = float(raw)
-        except OverflowError:
-            _fail(f"{path} must be finite.")
-    elif isinstance(raw, str):
-        match = _DURATION_RE.fullmatch(raw.strip())
-        if match is None:
-            _fail(f"{path} must be seconds or a string like '250ms', '2s', '1m'.")
-        value = float(match.group("value"))
-        unit = match.group("unit")
-        if unit == "ms":
-            value /= 1000
-        elif unit == "m":
-            value *= 60
-        elif unit == "h":
-            value *= 3600
-    else:
-        _fail(f"{path} must be a positive duration.")
-    if not math.isfinite(value * 1000) or value <= 0:
-        _fail(f"{path} must be greater than zero and finite.")
-    return value
+def _duration_ms(raw: object, path: str, *, maximum: int = (1 << 53) - 1) -> int:
+    """Parse in whole milliseconds. Only JSON options are expressed in seconds."""
+    match = _DURATION_RE.fullmatch(raw) if isinstance(raw, str) else None
+    if not match:
+        _fail(f"{path} requires a positive integer with a unit, e.g. '250ms', '2s', '1m' or '1h'.")
+    try:
+        milliseconds = int(match[1]) * _DURATION_MS[match[2]]
+    except ValueError:
+        _fail(f"{path} exceeds {maximum} ms.")
+    if not 1 <= milliseconds <= maximum:
+        _fail(f"{path} must be in 1..{maximum} ms.")
+    return milliseconds
+
+
+def _bridge_duration(table: TomlTable, key: str) -> int | None:
+    if key not in table:
+        return None
+    # Leave half a 32-bit clock cycle to observe an elapsed deadline.
+    return _duration_ms(table[key], f"bridge.{key}", maximum=0x7FFFFFFF)
 
 
 def _topic_base(raw: object, path: str) -> str:
@@ -681,7 +738,7 @@ def _reject_mqtt_wildcards(value: str, path: str) -> None:
 
 def _path(raw: object, path: str, base_dir: Path) -> Path:
     value = _required_string(raw, path)
-    candidate = Path(value).expanduser()
+    candidate = expand_home(Path(value), path)
     if not candidate.is_absolute():
         candidate = base_dir / candidate
     return absolute_path(candidate)

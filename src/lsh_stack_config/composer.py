@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal, cast
+from typing import cast
 
 from .controller_contract import (
     MQTT_MAX_TOPIC_BYTES,
@@ -11,7 +10,7 @@ from .controller_contract import (
     bridge_flags,
     deployment_input,
 )
-from .core_export import core_keys
+from .core_export import core_keys, unbridged_clicks
 from .deploy import bridge_usb_port
 from .errors import StackConfigError
 from .models import (
@@ -34,19 +33,8 @@ from .render_common import (
     mqtt_device_name,
 )
 
-
-@dataclass(frozen=True)
-class _Actuator:
-    name: str
-    actuator_id: int
-
-
-@dataclass(frozen=True)
-class _Click:
-    device: str
-    button: str
-    button_id: int
-    click_type: Literal["long", "superLong"]
+# (local controller key, button name, gesture) -> public button ID
+_ClickIndex = dict[tuple[str, str, str], int]
 
 
 def compose_stack(config: StackConfig, core_export: JsonObject) -> JsonObject:
@@ -56,7 +44,7 @@ def compose_stack(config: StackConfig, core_export: JsonObject) -> JsonObject:
     stack["source"] = project_command_path(config.core.devices, config.path.parent)
     controllers = bridge_devices(stack)
     if config.bridge.selected_devices:
-        if controllers.keys() != {k.lower() for k in config.bridge.selected_devices}:
+        if controllers.keys() != set(config.bridge.selected_devices):
             raise StackConfigError("Core export does not match bridge.selected_devices.")
         stack["coreDevices"] = core_keys(config)
     for target in config.bridge.devices:
@@ -68,7 +56,6 @@ def compose_stack(config: StackConfig, core_export: JsonObject) -> JsonObject:
     coordinator = config.coordinator
     bridge = json_object(stack["bridge"])
     protocol = mqtt.codec if mqtt.codec != "auto" else str(json_object(bridge["serial"])["codec"])
-    names = [mqtt_device_name(stack, key) for key in controllers]
     inbound = _apply_mqtt_settings(stack, config)
     bridge["platformioBuildFlags"] = bridge_flags(config, stack, protocol, inbound)
     options: JsonObject = {
@@ -89,7 +76,7 @@ def compose_stack(config: StackConfig, core_export: JsonObject) -> JsonObject:
         options["otherActorsTopic"] = coordinator.other_actors_topic
     stack["coordinator"] = {
         "options": options,
-        "systemConfig": _build_system_config(config.network_clicks, stack, names),
+        "systemConfig": _build_system_config(config.network_clicks, stack),
     }
     _apply_node_red_settings(stack, config.node_red)
     return stack
@@ -175,139 +162,115 @@ def _apply_node_red_settings(stack: JsonObject, node_red: NodeRedSettings) -> No
     }
 
 
-def _build_system_config(
-    network_clicks: tuple[NetworkClick, ...],
-    stack: JsonObject,
-    device_names: list[str],
-) -> JsonObject:
-    # Core owns the IDs and decides which button actions can be mapped to the network.
-    click_index = _network_click_index(stack)
-    actuator_index = _actuator_index(stack)
-    devices: dict[str, JsonObject] = {name: {"name": name} for name in device_names}
-    used_actions: set[tuple[str, str, int]] = set()
+def unmapped_clicks(
+    config: StackConfig, stack: JsonObject, *, device: str | None = None
+) -> tuple[str, ...]:
+    """An external coordinator can own a gesture. Make that dependency visible."""
+    mapped = {
+        (click.source_device, click.source_button, click.click_type)
+        for click in config.network_clicks
+    }
+    local: tuple[str, ...] = ()
+    if device is None and config.bridge.selected_devices:
+        connected = bridge_devices(stack)
+        local = tuple(key for key in core_build_keys(stack) if key not in connected)
+    return unbridged_clicks(config.core, local) + tuple(
+        f"{name}.{button} {kind} has no "
+        "destination in lsh_stack.toml. Add a network_clicks rule or use an external coordinator."
+        for name, button, kind in network_click_index(stack)
+        if (device is None or name == device) and (name, button, kind) not in mapped
+    )
 
+
+def _build_system_config(network_clicks: tuple[NetworkClick, ...], stack: JsonObject) -> JsonObject:
+    # Keep keys local throughout resolution. Only the exported names belong to MQTT.
+    buttons = network_click_index(stack)
+    actuators = _actuator_index(stack)
+    devices: dict[str, JsonObject] = {
+        key: {"name": mqtt_device_name(stack, key)} for key in bridge_devices(stack)
+    }
     for click in network_clicks:
-        click_key = (click.source_device, click.source_button, _core_click_type(click.click_type))
-        if click_key not in click_index:
-            expected = f"{click.source_device}.{click.source_button} {click.click_type}"
+        source = click.source_device
+        if source not in devices:
+            raise StackConfigError(f"Unknown bridged Core key {source!r} in network_clicks.source.")
+        key = (source, click.source_button, click.click_type)
+        if key not in buttons:
             raise StackConfigError(
-                f"{expected} is not declared as network=true in lsh_devices.toml."
+                f"{source}.{click.source_button} {click.click_type} "
+                "is not declared as network=true in lsh_devices.toml."
             )
-        core_click = click_index[click_key]
-        action_list = (
-            "longClickButtons" if core_click.click_type == "long" else "superLongClickButtons"
-        )
-        unique_key = (core_click.device, action_list, core_click.button_id)
-        if unique_key in used_actions:
-            raise StackConfigError(
-                f"duplicate action for {core_click.device}.{core_click.button} {click.click_type}."
-            )
-        used_actions.add(unique_key)
-
-        if core_click.device not in devices:
-            raise StackConfigError(f"Unknown Core click source {core_click.device}.")
-        device_entry = devices[core_click.device]
-        actions = cast("list[JsonObject]", device_entry.setdefault(action_list, []))
-        action = _button_action(click, core_click, actuator_index)
+        field = "longClickButtons" if click.click_type == "long" else "superLongClickButtons"
+        actions = cast("list[JsonObject]", devices[source].setdefault(field, []))
+        action: JsonObject = {"id": buttons[key]}
+        if click.actors:
+            action["actors"] = [_actor_target(actor, actuators, stack) for actor in click.actors]
+        if click.other_actors:
+            action["otherActors"] = list(click.other_actors)
         actions.append(action)
 
     return {"devices": list(devices.values())}
 
 
-def _button_action(
-    click: NetworkClick,
-    core_click: _Click,
-    actuator_index: dict[str, dict[str, _Actuator]],
-) -> JsonObject:
-    action: JsonObject = {"id": core_click.button_id}
-    actors = [_actor_target(target, actuator_index) for target in click.actors]
-    if actors:
-        action["actors"] = actors
-    if click.other_actors:
-        action["otherActors"] = list(click.other_actors)
-    return action
-
-
 def _actor_target(
-    target: ActorTarget, actuator_index: dict[str, dict[str, _Actuator]]
+    target: ActorTarget, index: dict[str, dict[str, int]], stack: JsonObject
 ) -> JsonObject:
-    if target.device not in actuator_index:
-        raise StackConfigError(f"unknown LSH actor device: {target.device}")
-
-    if target.actuators == "all":
-        return {"name": target.device, "allActuators": True, "actuators": []}
-
-    device_actuators = actuator_index[target.device]
-    resolved_ids: list[int] = []
-    for ref in target.actuators:
-        actuator_id = _resolve_actuator_ref(ref, target.device, device_actuators)
-        if actuator_id in resolved_ids:
-            raise StackConfigError(
-                f"duplicate actuator target {actuator_id} on device {target.device}."
-            )
-        resolved_ids.append(actuator_id)
-    return {"name": target.device, "allActuators": False, "actuators": resolved_ids}
-
-
-def _resolve_actuator_ref(ref: str | int, device: str, actuators: dict[str, _Actuator]) -> int:
-    if isinstance(ref, int):
-        known_ids = {actuator.actuator_id for actuator in actuators.values()}
-        if ref not in known_ids:
-            raise StackConfigError(f"unknown actuator id {ref} on device {device}.")
-        return ref
-    if ref not in actuators:
-        raise StackConfigError(f"unknown actuator '{ref}' on device {device}.")
-    return actuators[ref].actuator_id
-
-
-def _network_click_index(
-    stack: JsonObject,
-) -> dict[tuple[str, str, Literal["long", "superLong"]], _Click]:
-    raw_clicks = json_list(stack["networkClicks"], "networkClicks")
-    index: dict[tuple[str, str, Literal["long", "superLong"]], _Click] = {}
-    for raw_click in raw_clicks:
-        click = json_object(raw_click, "networkClicks[]")
-        click_type = _core_click_type(_string(click.get("clickType"), "clickType"))
-        item = _Click(
-            device=_string(click.get("device"), "device"),
-            button=_string(click.get("button"), "button"),
-            button_id=_int(click.get("buttonId"), "buttonId"),
-            click_type=click_type,
+    if target.device not in index:
+        raise StackConfigError(
+            f"unknown LSH actor device: {target.device}. Use a bridged Core key."
         )
-        key = (item.device, item.button, item.click_type)
-        if key in index:
-            raise StackConfigError(f"Duplicate Core network click for {item.device}.{item.button}.")
-        index[key] = item
+    name = mqtt_device_name(stack, target.device)
+    actuators = index[target.device]
+    if target.actuators == "all":
+        if not actuators:
+            raise StackConfigError(f"Network target {target.device} has no actuators.")
+        return {"name": name, "actuators": "all"}
+
+    resolved: list[int] = []
+    for ref in target.actuators:
+        if isinstance(ref, int):
+            if ref not in actuators.values():
+                raise StackConfigError(f"unknown actuator id {ref} on device {target.device}.")
+            id_ = ref
+        else:
+            if ref not in actuators:
+                raise StackConfigError(f"unknown actuator '{ref}' on device {target.device}.")
+            id_ = actuators[ref]
+        # A name and a numeric ID can refer to the same relay.
+        if id_ in resolved:
+            raise StackConfigError(f"duplicate actuator target {id_} on device {target.device}.")
+        resolved.append(id_)
+    return {"name": name, "actuators": resolved}
+
+
+def network_click_index(stack: JsonObject) -> _ClickIndex:
+    """Index the network gestures declared on each exported button."""
+    index: _ClickIndex = {}
+    for key, raw in bridge_devices(stack).items():
+        controller = json_object(raw)
+        for item in json_list(controller.get("buttons"), f"controllers.{key}.buttons"):
+            button = json_object(item, "button")
+            name = _string(button.get("name"), "button.name")
+            button_id = _int(button.get("id"), "button.id")
+            for gesture in json_list(button.get("networkClicks"), "button.networkClicks"):
+                if not isinstance(gesture, str) or gesture not in ("long", "super_long"):
+                    raise StackConfigError(f"Unsupported network gesture on {key}.{name}.")
+                entry = (key, name, gesture)
+                if entry in index:
+                    raise StackConfigError(f"Duplicate Core network click for {key}.{name}.")
+                index[entry] = button_id
     return index
 
 
-def _actuator_index(stack: JsonObject) -> dict[str, dict[str, _Actuator]]:
-    controllers = json_object(stack.get("controllers"), "controllers")
-    result: dict[str, dict[str, _Actuator]] = {}
-    for controller_key, raw_controller in controllers.items():
-        controller = json_object(raw_controller, f"controllers.{controller_key}")
-        device_name = _string(
-            controller.get("deviceName"), f"controllers.{controller_key}.deviceName"
-        )
-        actuators = json_list(
-            controller.get("actuators"), f"controllers.{controller_key}.actuators"
-        )
-        result[device_name] = {}
-        for raw_actuator in actuators:
-            actuator = json_object(raw_actuator, f"controllers.{controller_key}.actuators[]")
-            item = _Actuator(
-                name=_string(actuator.get("name"), "actuator.name"),
-                actuator_id=_int(actuator.get("id"), "actuator.id"),
-            )
-            result[device_name][item.name] = item
+def _actuator_index(stack: JsonObject) -> dict[str, dict[str, int]]:
+    result: dict[str, dict[str, int]] = {}
+    for key, raw in bridge_devices(stack).items():
+        controller = json_object(raw)
+        result[key] = {}
+        for item in json_list(controller.get("actuators"), f"controllers.{key}.actuators"):
+            actuator = json_object(item, "actuator")
+            name = _string(actuator.get("name"), "actuator.name")
+            result[key][name] = _int(actuator.get("id"), "actuator.id")
     return result
-
-
-def _core_click_type(raw: str) -> Literal["long", "superLong"]:
-    normalized = "superLong" if raw in {"super_long", "superLong"} else raw
-    if normalized not in {"long", "superLong"}:
-        raise StackConfigError(f"unsupported click type: {raw}")
-    return cast("Literal['long', 'superLong']", normalized)
 
 
 def _string(raw: object, path: str) -> str:

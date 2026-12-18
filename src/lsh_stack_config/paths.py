@@ -57,9 +57,19 @@ def _owns_core(stack: Path, devices: Path) -> bool:
     return not isinstance(source, str) or (stack.parent / source).resolve() == devices.resolve()
 
 
+def expand_home(path: Path, field: str) -> Path:
+    """Turn an unavailable home directory into a useful configuration error."""
+    try:
+        return path.expanduser()
+    except RuntimeError as exc:
+        raise StackConfigError(
+            f"{field}: cannot expand {path}. Use a relative or absolute path."
+        ) from exc
+
+
 def absolute_path(path: Path) -> Path:
     """Return an absolute path without resolving symlinks."""
-    return Path(os.path.abspath(path.expanduser()))  # noqa: PTH100
+    return Path(os.path.abspath(expand_home(path, "path")))  # noqa: PTH100
 
 
 def display_path(path: Path, *, base_dir: Path | None = None) -> str:

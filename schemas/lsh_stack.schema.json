@@ -4,10 +4,11 @@
   "title": "Labo Smart Home · Optional Bridge and network settings",
   "type": "object",
   "additionalProperties": false,
-  "required": [],
+  "required": ["schema_version"],
   "properties": {
     "schema_version": {
-      "const": 2
+      "type": "integer",
+      "const": 3
     },
     "core": {
       "type": "object",
@@ -27,7 +28,8 @@
             "type": "string",
             "minLength": 1
           },
-          "uniqueItems": true
+          "uniqueItems": true,
+          "minItems": 1
         }
       }
     },
@@ -97,6 +99,19 @@
         },
         "defines": {
           "$ref": "#/$defs/defines"
+        },
+        "max_rx_bytes_per_loop": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "msgpack_frame_idle_timeout": {
+          "description": "Bridge only. 1 to 2147483647 ms.",
+          "$ref": "#/$defs/duration"
+        },
+        "bootstrap_request_interval": {
+          "description": "Bridge only. 1 to 2147483647 ms.",
+          "$ref": "#/$defs/duration"
         }
       },
       "dependentRequired": {
@@ -164,8 +179,9 @@
           "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
         },
         "timeout": {
-          "type": "integer",
-          "minimum": 1
+          "description": "Positive whole seconds. A millisecond value must be divisible by 1000.",
+          "type": "string",
+          "pattern": "^[0-9]*[1-9][0-9]*(000ms|s|m|h)$"
         },
         "tls_cacert": {
           "type": "string",
@@ -215,8 +231,7 @@
       "additionalProperties": false,
       "properties": {
         "other_devices_prefix": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/contextPath"
         },
         "click_timeout": {
           "$ref": "#/$defs/duration"
@@ -249,22 +264,19 @@
           "$ref": "#/$defs/context"
         },
         "expose_state_key": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/contextPath"
         },
         "export_topics": {
           "$ref": "#/$defs/context"
         },
         "export_topics_key": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/contextPath"
         },
         "expose_config_context": {
           "$ref": "#/$defs/context"
         },
         "expose_config_key": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/contextPath"
         },
         "other_actors_context": {
           "enum": ["flow", "global"]
@@ -364,21 +376,11 @@
     },
     "timer": {
       "description": "1 to 2147483647 ms. The two startup delays must also fit together with the 500 ms BOOT delay.",
-      "$ref": "#/$defs/duration",
-      "minimum": 0.001,
-      "maximum": 2147483.647
+      "$ref": "#/$defs/duration"
     },
     "duration": {
-      "oneOf": [
-        {
-          "type": "number",
-          "exclusiveMinimum": 0
-        },
-        {
-          "type": "string",
-          "pattern": "^(?=[0-9.]*[1-9])[0-9]+(\\.[0-9]+)?(ms|s|m|h)$"
-        }
-      ]
+      "type": "string",
+      "pattern": "^[0-9]*[1-9][0-9]*(ms|s|m|h)$"
     },
     "actuatorRef": {
       "oneOf": [
@@ -411,33 +413,26 @@
       "propertyNames": {
         "pattern": "^[A-Za-z_][A-Za-z0-9_]*$",
         "not": {
-          "enum": ["CONFIG_ARDCOM_SERIAL_TX_PIN", "CONFIG_ARDCOM_SERIAL_RX_PIN"]
+          "enum": [
+            "CONFIG_ARDCOM_SERIAL_TX_PIN",
+            "CONFIG_ARDCOM_SERIAL_RX_PIN",
+            "HOMIE_CONVENTION_VERSION",
+            "CONFIG_HOMIE_FIRMWARE_VERSION",
+            "CONFIG_ARDCOM_SERIAL_TIMEOUT_MS",
+            "CONFIG_ARDCOM_SERIAL_BAUD",
+            "CONFIG_PING_INTERVAL_CONTROLLINO_MS",
+            "CONFIG_CONNECTION_TIMEOUT_CONTROLLINO_MS",
+            "CONFIG_ARDCOM_SERIAL_MSGPACK_FRAME_IDLE_TIMEOUT_MS",
+            "CONFIG_ARDCOM_SERIAL_MAX_RX_BYTES_PER_LOOP",
+            "CONFIG_BOOTSTRAP_REQUEST_INTERVAL_MS",
+            "CONFIG_MSG_PACK_ARDUINO",
+            "CONFIG_MSG_PACK_MQTT"
+          ]
         }
       },
       "additionalProperties": {
         "$ref": "#/$defs/defineValue"
-      },
-      "allOf": [
-        {
-          "not": {
-            "required": ["CONFIG_HOMIE_FIRMWARE_VERSION"]
-          }
-        },
-        {
-          "properties": {
-            "HOMIE_CONVENTION_VERSION": {
-              "oneOf": [
-                {
-                  "const": 5
-                },
-                {
-                  "const": "5"
-                }
-              ]
-            }
-          }
-        }
-      ]
+      }
     },
     "coreProfile": {
       "type": "object",
@@ -488,7 +483,8 @@
       "properties": {
         "device": {
           "type": "string",
-          "minLength": 1
+          "minLength": 1,
+          "description": "Local key under [devices] in lsh_devices.toml."
         },
         "actuators": {
           "oneOf": [
@@ -510,11 +506,11 @@
     "networkClick": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["source"],
+      "required": ["source", "type"],
       "properties": {
         "source": {
           "type": "string",
-          "pattern": "^[^.]+\\.[^.]+$"
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.[A-Za-z_][A-Za-z0-9_]*$"
         },
         "type": {
           "enum": ["long", "super_long"]
@@ -529,7 +525,8 @@
           "type": "array",
           "items": {
             "type": "string",
-            "minLength": 1
+            "pattern": "^\\s*(?!(?:__proto__|constructor|prototype)(?:\\.|\\s*$))[A-Za-z0-9_][A-Za-z0-9_-]*\\s*$",
+            "description": "Simple external actor ID such as living_room."
           },
           "uniqueItems": true
         }
@@ -552,6 +549,11 @@
           }
         }
       ]
+    },
+    "contextPath": {
+      "type": "string",
+      "pattern": "^\\s*(?!(?:__proto__|constructor|prototype)(?:\\.|\\s*$))[A-Za-z0-9_][A-Za-z0-9_-]*(?:\\.(?!(?:__proto__|constructor|prototype)(?:\\.|\\s*$))[A-Za-z0-9_][A-Za-z0-9_-]*)*\\s*$",
+      "description": "Use simple names separated by dots, e.g. lsh.state."
     }
   }
 }

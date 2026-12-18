@@ -274,8 +274,8 @@ def verify(
 
 def _targets(deployment: Path, keys: list[str], mode: str) -> tuple[str, list[Probe]]:
     stack = json.loads(deployment.read_text(encoding="utf-8"))
-    if not isinstance(stack, dict) or stack.get("schema") != "lsh-stack-config/v2":
-        raise ValueError("Run generate to create an lsh-stack-config/v2 deployment.")
+    if not isinstance(stack, dict) or stack.get("schema") != "lsh-stack-config/v3":
+        raise ValueError("Run generate to create an lsh-stack-config/v3 deployment.")
     wire = stack.get("wire")
     if not isinstance(wire, dict) or any(
         type(wire.get(key)) is not int or wire[key] != value for key, value in WIRE_V3.items()

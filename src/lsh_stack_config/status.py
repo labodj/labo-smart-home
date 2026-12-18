@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, cli_runtime
 from .commands import device_arguments, stack_command
-from .composer import compose_stack
+from .composer import compose_stack, unmapped_clicks
 from .core_export import (
+    changed_controllers,
     core_file_problems,
     core_tool_candidate,
     load_core_export,
@@ -21,7 +23,7 @@ from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import JsonObject, StackConfig
 from .paths import display_path
-from .render import check_rendered_files, render_output_tree
+from .render import render_output_tree, rendered_file_issues
 from .render_common import (
     bridge_build_env,
     bridge_devices,
@@ -33,6 +35,7 @@ from .render_common import (
 
 _MAX_MISSING_GENERATED_FILES_TO_LIST = 3
 _OLDER_THAN_SHARED_TOML = "older than shared Core TOML"
+_INSTALL_PLATFORMIO = f"install PlatformIO Core ({cli_runtime.PLATFORMIO_INSTALL_URL})"
 
 
 def check_report(problems: list[str] | None) -> str:
@@ -65,6 +68,8 @@ class StackStatus:
     local_dependencies: dict[str, Path | None] | None = None
     dependency_problem: str | None = None
     custom_overrides: bool = False
+    unmapped: tuple[str, ...] = ()
+    changes: tuple[str, ...] = ()
 
 
 def generated_problem_report(state: StackStatus) -> str:
@@ -123,30 +128,88 @@ def firmware_status(config: StackConfig, path: Path, *, shared_core: bool = Fals
     return "present"
 
 
+def _build_commands(config: StackConfig, files: set[Path]) -> list[str]:
+    """The Bridge profile is part of the binary path, even on a single-device stack."""
+    core = any(p.suffix == ".hex" for p in files)
+    bridges = {p.parent.name for p in files if p.suffix == ".bin"}
+    if core:
+        if bridges:
+            return [stack_command("setup", config)]
+        return [stack_command("core", config, "build", "--all")]
+    return [
+        stack_command("bridge", config, "build", f"--profile={profile.name}")
+        for profile in config.platformio.bridge_profiles
+        if bridge_build_env(config, profile) in bridges
+    ]
+
+
 def firmware_advice(config: StackConfig, files: dict[Path, str]) -> str:
     """A missing file needs a build. Cached artifacts can retain their original dates."""
-
-    def command(kinds: set[str]) -> str:
-        if kinds == {".hex"}:
-            return stack_command("core", config, "build", "--all")
-        if kinds == {".bin"}:
-            return stack_command("bridge", config, "build")
-        return stack_command("setup", config)
-
-    missing = {p.suffix for p, state in files.items() if state == "missing"}
-    older = {p.suffix for p, state in files.items() if state == "older than configuration"}
-    actions = [f"run {command(missing)}"] if missing else []
-    if older - missing:
+    missing = {p for p, state in files.items() if state == "missing"}
+    older = {p for p, state in files.items() if state == "older than configuration"}
+    actions = [f"run {cmd}" for cmd in _build_commands(config, missing)]
+    if {p.suffix for p in missing} == {".bin", ".hex"}:
+        return "\n".join(actions)  # Setup covers all assigned firmware.
+    if any(p.suffix == ".hex" for p in missing):
+        older = {p for p in older if p.suffix != ".hex"}
+    if older:
         actions.append(
-            f"Run {command(older - missing)} only if you edited the project after the last "
-            "successful build. PlatformIO can reuse a cached file with an earlier date."
+            "Only if you edited the project after the last successful build, run "
+            + "\n".join(_build_commands(config, older))
+            + ". PlatformIO can reuse a cached file with an earlier date."
         )
-    if _OLDER_THAN_SHARED_TOML in files.values() and ".hex" not in missing | older:
+    if _OLDER_THAN_SHARED_TOML in files.values() and not any(
+        p.suffix == ".hex" for p in missing | older
+    ):
         actions.append(
             "The Core TOML is shared. Only build controllers affected by your edit. "
             f"Skip any already built. See {stack_command('commands', config)}."
         )
     return "\n".join(actions)
+
+
+def core_build_advice(config: StackConfig, affected: tuple[str, ...]) -> str:
+    """One explicit command even for a controller key beginning with a hyphen."""
+    keys = ("--", *affected) if any(k.startswith("-") for k in affected) else affected
+    return stack_command("core", config, "build", *keys)
+
+
+def _coordinator_changed(path: Path, stack: JsonObject) -> bool:
+    """The CLI reads the coordinator section. The flow omits its external MQTT topic."""
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return True
+    return not isinstance(previous, dict) or previous.get("coordinator") != stack["coordinator"]
+
+
+def _change_advice(
+    config: StackConfig,
+    changed: set[str],
+    affected: tuple[str, ...],
+    *,
+    firmware: dict[Path, str],
+    can_build: bool,
+) -> tuple[str, ...]:
+    """Separate build inputs from derived reports and deployment-only settings."""
+    actions = []
+    # A local build regenerates the selected Core's headers itself.
+    if changed or not affected:
+        actions.append(f"run {stack_command('generate', config)}")
+    if not can_build and (affected or "platformio-bridge.ini" in changed):
+        actions.append(f"{_INSTALL_PLATFORMIO} before building")
+    if affected:
+        actions.append(("Core: " if changed else "run ") + core_build_advice(config, affected))
+    if "platformio-core.ini" in changed:
+        actions.append("Core profiles changed. Review controller selection before building.")
+    if "platformio-bridge.ini" in changed:
+        binaries = {p for p in firmware if p.suffix == ".bin"}
+        actions.extend(
+            f"Bridge settings changed: {cmd}" for cmd in _build_commands(config, binaries)
+        )
+    if "node-red-flow.json" in changed:
+        actions.append("In Node-RED, use Import Stack Config on the existing LSH Logic node.")
+    return tuple(actions)
 
 
 def inspect_stack_status(
@@ -156,6 +219,7 @@ def inspect_stack_status(
     core_project = config.platformio.core_project or config.core.devices.parent
     bridge_project = config.platformio.bridge_project or config.path.parent / "bridge"
     core_tool, core_tool_ready = _core_tool_status(config, core_project)
+    platformio = cli_runtime.platformio_invocation()
     generated_missing: tuple[Path, ...] = ()
     firmware: dict[Path, str] = {}
     controllers: tuple[str, ...] = ()
@@ -165,6 +229,8 @@ def inspect_stack_status(
     modes = None
     dependency_problem = None
     custom_overrides = False
+    changes: tuple[str, ...] = ()
+    unmapped: tuple[str, ...] = ()
     try:
         modes = dependency_modes(config)
         for name, source in modes.items():
@@ -184,25 +250,41 @@ def inspect_stack_status(
                 for path, content in files.items()
                 if content is not None and not path.is_file()
             )
-            problems = check_rendered_files(files)
-            if managed_core(config):
-                problems.extend(core_file_problems(config))
+            issues = rendered_file_issues(files)
+            problems = list(issues.values())
             controllers, bridges = tuple(core_build_keys(stack)), tuple(bridge_devices(stack))
+            core_issues = core_file_problems(config) if managed_core(config) else []
+            problems.extend(core_issues)
+            unmapped = unmapped_clicks(config, stack)
             firmware = {
                 path: firmware_status(config, path, shared_core=len(controllers) > 1)
                 for path in firmware_outputs(config, stack).values()
             }
+            if not generated_missing:
+                affected = changed_controllers(controllers, core_issues)
+                deployment = output_dir / "lsh-stack-config.json"
+                changes = _change_advice(
+                    config,
+                    {path.name for path in issues},
+                    affected,
+                    firmware=firmware,
+                    can_build=bool(platformio),
+                )
+                if deployment in issues and _coordinator_changed(deployment, stack):
+                    changes += (
+                        "If using the standalone Coordinator, reload lsh-stack-config.json.",
+                    )
             validation = "valid"
         except StackConfigError as exc:
             validation = f"invalid: {exc}"
-    if not validation.startswith("invalid") and (issues := profile_problems(config)):
-        validation = "invalid: " + "\n".join(issues)
+    if not validation.startswith("invalid") and (errors := profile_problems(config)):
+        validation = "invalid: " + "\n".join(errors)
     return StackStatus(
         config=config,
         output_dir=output_dir,
         core_project=core_project,
         bridge_project=bridge_project,
-        platformio=cli_runtime.platformio_invocation(),
+        platformio=platformio,
         core_tool=core_tool,
         core_tool_ready=core_tool_ready,
         generated_missing=generated_missing,
@@ -215,6 +297,8 @@ def inspect_stack_status(
         local_dependencies=modes,
         dependency_problem=dependency_problem,
         custom_overrides=custom_overrides,
+        changes=changes,
+        unmapped=unmapped,
     )
 
 
@@ -250,6 +334,7 @@ def _summary(status: StackStatus) -> list[str]:
         f"- generated files: {generated}",
         f"- dependencies: {_dependency_summary(status)}",
         f"- firmware files: {artifacts} (build not verified)",
+        *(f"Warning: {note}" for note in status.unmapped),
         "- live devices: not checked",
         "next action:",
         f"- {next_action(status)}",
@@ -298,6 +383,7 @@ def render_stack_status(status: StackStatus, *, verbose: bool = True) -> str:
     if status.warnings:
         lines.append("warnings:")
         lines.extend(f"- {warning}" for warning in status.warnings)
+    lines.extend(f"Warning: {note}" for note in status.unmapped)
     lines.extend(f"- {problem}" for problem in status.generated_problems)
     if status.validation == "valid":
         lines.append(f"- controllers: {len(status.controllers)} | bridges: {len(status.bridges)}")
@@ -366,27 +452,24 @@ def _project_action(status: StackStatus) -> str:
     if status.validation != "valid" or any(
         path.name == "lsh-stack-config.json" for path in status.generated_missing
     ):
-        return f"run {stack_command('setup', config)}"
+        return _setup_action(status)
     if status.dependency_problem and not status.custom_overrides:
         return (
             f"resolve dependency overrides: {status.dependency_problem} "
             f"Then run {stack_command('dev', config, 'status')}"
         )
     if status.generated_problems:
-        return f"run {stack_command('generate', config)}"
+        return "\n".join(status.changes) or f"run {stack_command('generate', config)}"
     if status.warnings:
         return f"run {stack_command('doctor', config)}"
-    return _build_action(status)
-
-
-def _build_action(status: StackStatus) -> str:
-    config = status.config
     if not status.platformio:
-        return (
-            f"install PlatformIO Core ({cli_runtime.PLATFORMIO_INSTALL_URL}), "
-            f"then run {stack_command('setup', config)}"
-        )
+        return _setup_action(status)
     return firmware_advice(config, status.firmware) or _ready_action(status)
+
+
+def _setup_action(status: StackStatus) -> str:
+    command = f"run {stack_command('setup', status.config)}"
+    return command if status.platformio else f"{_INSTALL_PLATFORMIO}, then {command}"
 
 
 def _ready_action(status: StackStatus) -> str:

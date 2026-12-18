@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .deploy import BridgeOtaArtifacts, bridge_ota_template, bridge_usb_port
 from .models import BridgeProfileSettings, JsonObject, StackConfig
+from .paths import expand_home
 from .platformio_utils import (
     inherited_extra_scripts,
     path_for_platformio,
@@ -101,7 +102,10 @@ def _core_static_config_script_path(config: StackConfig, env_name: str) -> str:
 
     env_tool = os.environ.get("LSH_CORE_TOOL")
     if env_tool:
-        script = Path(env_tool).expanduser().resolve().parent / "platformio_lsh_static_config.py"
+        script = (
+            expand_home(Path(env_tool), "LSH_CORE_TOOL").resolve().parent
+            / "platformio_lsh_static_config.py"
+        )
         return path_for_platformio(script, config.platformio.core_project)
 
     if config.platformio.core_project is not None:

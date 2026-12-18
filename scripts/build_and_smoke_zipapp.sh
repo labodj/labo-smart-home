@@ -118,12 +118,12 @@ python "$archive" new "$tmpdir/core-only" --core
   cd "$tmpdir/core-only"
   prepare_project
   python lsh-stack.pyz core list
-  if [[ "${LSH_DOCS_ONLY:-false}" == true ]]; then
-    python lsh-stack.pyz generate
-  else
-    python lsh-stack.pyz setup
-    test -s .pio/build/core_panel/firmware.hex
+  # This is the same panel and release profile as the first build. Exercise the
+  # layout without compiling it again. The two-board wizard below builds standalone.
+  if [[ "${LSH_DOCS_ONLY:-false}" != true && -z "${LSH_LOCAL_REPOSITORIES_ROOT:-}" ]]; then
+    export LSH_CORE_TOOL="$tmpdir/my-lsh-installation/core/.pio/libdeps/core_panel/lsh-core/tools/generate_lsh_static_config.py"
   fi
+  python lsh-stack.pyz generate
   python lsh-stack.pyz check --generated
   python lsh-stack.pyz doctor --strict
   python lsh-stack.pyz status
@@ -139,7 +139,7 @@ report_phase "Standalone Core"
 printf '%s\n' \
   y kitchen y hall n \
   light R0 n lamp R1 n \
-  wall A0 1 n entrance A0 1 n \
+  wall A0 1 n entrance A2 1 n \
   '' y n |
   python "$archive" new "$tmpdir/local-guided"
 (
@@ -151,9 +151,19 @@ printf '%s\n' \
     python lsh-stack.pyz setup
     test -s .pio/build/core_kitchen/firmware.hex
     test -s .pio/build/core_hall/firmware.hex
-    # The IDE default must follow a renamed controller, too.
+    # Build the IDE default after changing just the kitchen button.
+    cp .pio/build/core_hall/firmware.hex "$tmpdir/hall.hex"
+    cp .pio/build/core_kitchen/firmware.hex "$tmpdir/kitchen.hex"
+    cp lsh_devices.lock.toml "$tmpdir/initial.lock"
+    sed 's/^pin = "A0"$/pin = "A1"/' lsh_devices.toml > "$tmpdir/edited.toml"
+    mv "$tmpdir/edited.toml" lsh_devices.toml
     platformio run
-    test -s .pio/build/core_kitchen/firmware.hex
+    cmp "$tmpdir/initial.lock" lsh_devices.lock.toml
+    cmp "$tmpdir/hall.hex" .pio/build/core_hall/firmware.hex
+    if cmp -s "$tmpdir/kitchen.hex" .pio/build/core_kitchen/firmware.hex; then
+      echo "Moving the kitchen button did not change its firmware" >&2
+      exit 1
+    fi
   fi
   test ! -e lsh_stack.toml
   test ! -e bridge

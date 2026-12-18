@@ -1,6 +1,6 @@
 #:schema ../schemas/lsh_stack.schema.json
 
-schema_version = 2
+schema_version = 3
 
 [core]
 devices = "../../lsh-core/examples/multi-device-project/lsh_devices.toml"
@@ -52,7 +52,7 @@ host = "mqtt.example.local"
 port = 1883
 username = "homie"
 password_env = "LSH_OTA_PASSWORD"
-timeout = 300
+timeout = "5m"
 
 [platformio]
 core_project = "../core"

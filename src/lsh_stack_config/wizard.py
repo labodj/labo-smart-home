@@ -142,31 +142,42 @@ def _name(
     prompt = f"{kind} name" + (f" [{default}]" if default else "")
     while True:
         value = ask(prompt + ": ").strip() or default
-        pattern = r"[a-z][a-z0-9_-]*" if controller else r"[a-z][a-z0-9_]{0,31}"
+        pattern = r"[a-z][a-z0-9_-]{0,31}" if controller else r"[a-z][a-z0-9_]{0,31}"
         if value in used:
             sys.stdout.write(f"Name '{value}' is already in use. Choose another name.\n")
+        elif controller and value == "all":
+            sys.stdout.write("Choose another name. 'all' targets every Bridge for OTA updates.\n")
         elif controller and _profile_collision(value, used):
-            sys.stdout.write("Overlapping PlatformIO profiles. Choose another controller key.\n")
+            sys.stdout.write(
+                "Overlapping PlatformIO profiles or Core names. Change a letter or digit.\n"
+            )
         elif re.fullmatch(pattern, value):
             return value
         else:
-            allowed = "a-z, 0-9, _ and -" if controller else "a-z, 0-9 and _ (32 max)"
-            sys.stdout.write(f"Start with a lowercase letter. Use {allowed}.\n")
+            allowed = "a-z, 0-9, _ and -" if controller else "a-z, 0-9 and _"
+            sys.stdout.write(f"Start with a lowercase letter. Use {allowed} (32 max).\n")
 
 
 def _profile_collision(value: str, used: set[str]) -> bool:
-    # The default and debug profiles share one PlatformIO namespace.
+    # The Core folds runs of punctuation into one underscore in C++ macros.
+    def macro(key: str) -> str:
+        return re.sub(r"[^A-Za-z0-9]+", "_", key).strip("_").upper()
+
     candidate = slug(value)
     return any(
-        candidate in {slug(name), slug(name) + "_debug"} or slug(name) == candidate + "_debug"
+        macro(value) == macro(name)
+        or candidate == slug(name) + "_debug"
+        or slug(name) == candidate + "_debug"
         for name in used
     )
 
 
-def _public_names(ask: Callable[[str], str], names: list[str]) -> dict[str, str]:
-    """Only ask for a separate on-wire name if the local key cannot be a Homie ID."""
+def _public_names(
+    ask: Callable[[str], str], names: list[str], selected: list[str]
+) -> dict[str, str]:
+    """Reserve local names so adding the next Bridge will not create a duplicate ID."""
     result = {key: key for key in names if HOMIE_DEVICE_ID.fullmatch(key)}
-    for key in names:
+    for key in selected:
         if key in result:
             continue
         while True:
@@ -254,7 +265,10 @@ def _bridge_selection(ask: Callable[[str], str], names: list[str]) -> list[str]:
 def _collect(ask: Callable[[str], str]) -> tuple[str | None, str]:
     if not _yes(ask, "[1/6] Controller | use a Controllino Maxi?", default=True):
         raise StackConfigError(
-            "Other boards need custom PlatformIO settings. See HARDWARE_OVERVIEW.md."
+            "The wizard supports Controllino Maxi. For Arduino Mega 2560, Uno or Nano, "
+            "choose a standalone Core project. For an ESP32 Bridge, choose the Bridge project. "
+            "See https://github.com/labodj/labo-smart-home/blob/main/"
+            "GETTING_STARTED.md#other-starting-points"
         )
     names: list[str] = []
     while True:
@@ -276,7 +290,7 @@ def _collect(ask: Callable[[str], str]) -> tuple[str | None, str]:
     stack = None
     public_names: dict[str, str] = {}
     if selected := _bridge_selection(ask, names):
-        public_names = _public_names(ask, selected)
+        public_names = _public_names(ask, names, selected)
         stack = _network(ask, selected if selected != names else [])
         sys.stdout.write("Provision Wi-Fi and MQTT on each ESP32 separately.\n")
         sys.stdout.write(stack.partition("\n[broker]\n")[2] or "Verification and OTA skipped.\n")

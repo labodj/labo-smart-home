@@ -16,10 +16,10 @@ from .commands import stack_command
 from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import BridgeProfileSettings, JsonObject, StackConfig
-from .operations import bridge_profile_groups, selected_devices
+from .operations import bridge_profile_groups, prepare_bridge_files, selected_devices
 from .paths import DEFAULT_OUTPUT_DIR
-from .render import generated_file_problems, write_output_tree
-from .render_common import bridge_build_env, bridge_devices, mqtt_device_name
+from .render import generated_file_problems
+from .render_common import bridge_build_env, bridge_devices, bridge_label, mqtt_device_name
 
 
 def update(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> int:
@@ -29,9 +29,7 @@ def update(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> 
         sys.stdout.write("\n".join(available_devices) + ("\n" if available_devices else ""))
         return 0
 
-    targets = selected_devices(
-        tuple(available_devices), args.device_args, all_devices=args.all_devices
-    )
+    targets = selected_devices(tuple(available_devices), args.devices, all_devices=args.all_devices)
     groups = bridge_profile_groups(config, targets, args.profile, debug=args.debug)
     for profile in groups:
         if not profile.ota:
@@ -58,13 +56,14 @@ def _ota_profile(
     output_dir = config.path.parent / DEFAULT_OUTPUT_DIR
     bridge_project = _bridge_project(config)
     build_env = bridge_build_env(config, profile)
-    sys.stdout.write(f"OTA targets: {', '.join(targets)}; profile: {profile.name} ({build_env})\n")
+    labels = [bridge_label(stack, key) for key in targets]
+    sys.stdout.write(f"OTA targets: {', '.join(labels)}; profile: {profile.name} ({build_env})\n")
     firmware = bridge_project / ".pio" / "build" / build_env / "firmware.bin"
     ota_script = output_dir / "bridge-ota.py"
     ota_config = output_dir / "bridge-ota.json"
     env = None
     if not args.dry_run:
-        write_output_tree(output_dir, config, stack)
+        prepare_bridge_files(config, stack)
         if not ota_script.is_file() or not ota_config.is_file():
             raise StackConfigError("generated bridge OTA files are missing; run setup first.")
         env = subprocess_env_with_ota_password(ota_config, dry_run=False)

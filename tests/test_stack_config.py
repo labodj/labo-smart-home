@@ -41,8 +41,6 @@ def test_stack_config_generates_end_to_end_node_red_and_bridge_config(tmp_path: 
     config_path = _write_stack_config(
         tmp_path,
         """
-        schema_version = 2
-
         [core]
         devices = "lsh_devices.toml"
 
@@ -65,14 +63,14 @@ def test_stack_config_generates_end_to_end_node_red_and_bridge_config(tmp_path: 
     action = panel["longClickButtons"][0]
 
     assert stack["coordinator"]["options"]["protocol"] == "json"
-    assert stack["schema"] == "lsh-stack-config/v2"
+    assert stack["schema"] == "lsh-stack-config/v3"
     assert "-DCONFIG_MSG_PACK_ARDUINO" in stack["bridge"]["platformioBuildFlags"]
     assert "-DCONFIG_MSG_PACK_MQTT" not in stack["bridge"]["platformioBuildFlags"]
     assert all("platformioBuildFlags" not in device for device in stack["controllers"].values())
     assert stack["coordinator"]["options"]["clickTimeout"] == 2.5
     assert action == {
         "id": 7,
-        "actors": [{"name": "lights", "allActuators": False, "actuators": [3]}],
+        "actors": [{"name": "lights", "actuators": [3]}],
         "otherActors": ["zigbee_table_lamp"],
     }
     assert "externalActors" not in stack["nodeRed"]["lshLogic"]
@@ -84,8 +82,6 @@ def test_stack_config_writes_platformio_fragments_and_deploy_plan(tmp_path: Path
     config_path = _write_stack_config(
         tmp_path,
         """
-        schema_version = 2
-
         [core]
         devices = "lsh_devices.toml"
 
@@ -232,7 +228,7 @@ def test_stack_config_writes_typed_mqtt_ota_command(tmp_path: Path) -> None:
         port = 8883
         username = "lsh"
         password_env = "LSH_OTA_PASSWORD"
-        timeout = 180
+        timeout = "180s"
         tls_cacert = "certs/ca.pem"
         tls_insecure = true
         """,
@@ -402,8 +398,6 @@ def test_stack_config_generated_readme_hides_ota_when_no_ota_template(
     config_path = _write_stack_config(
         tmp_path,
         """
-        schema_version = 2
-
         [core]
         devices = "lsh_devices.toml"
 
@@ -660,7 +654,7 @@ def test_stack_config_preserves_symlinked_core_config_paths(tmp_path: Path) -> N
     core_project.mkdir()
     real_devices = tmp_path / "real" / "lsh_devices.toml"
     real_devices.parent.mkdir()
-    real_devices.write_text("", encoding="utf-8")
+    real_devices.write_text("schema_version = 3\n", encoding="utf-8")
     try:
         (core_project / "lsh_devices.toml").symlink_to(real_devices)
     except OSError:
@@ -715,6 +709,7 @@ def test_stack_config_requires_explicit_platformio_profiles(tmp_path: Path) -> N
     missing_platformio = tmp_path / "missing-platformio.toml"
     missing_platformio.write_text(
         """
+        schema_version = 3
         [core]
         devices = "lsh_devices.toml"
         """,
@@ -723,6 +718,7 @@ def test_stack_config_requires_explicit_platformio_profiles(tmp_path: Path) -> N
     missing_default = tmp_path / "missing-default.toml"
     missing_default.write_text(
         """
+        schema_version = 3
         [core]
         devices = "lsh_devices.toml"
 
@@ -953,6 +949,7 @@ def test_core_bootstrap_follows_platformio_symlink_dependency(tmp_path: Path) ->
         ),
         encoding="utf-8",
     )
+    project = project.rename(project.with_name("moved"))
     fake_env = SimpleNamespace(
         subst=lambda value: {"$PROJECT_DIR": str(project), "$PIOENV": "core_panel"}[value]
     )
@@ -1003,6 +1000,9 @@ def test_lsh_stack_setup_bootstraps_core_and_generates(
                 / "core/.pio/libdeps/core_panel/lsh-core/tools/generate_lsh_static_config.py"
             )
             tool.parent.mkdir(parents=True)
+            (tool.parent.parent / "library.json").write_text(
+                json.dumps({"name": "lsh-core", "version": CORE_BASELINE})
+            )
             tool.write_text(f"print({json.dumps(_core_export())!r})", encoding="utf-8")
         return 0
 
@@ -1179,8 +1179,7 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     core_project.mkdir()
     (core_project / "lsh_devices.toml").write_text(
         """
-        schema_version = 2
-
+        schema_version = 3
         [features]
         etl_profile_override_header = "lsh_etl_profile_override.h"
 
@@ -1192,6 +1191,7 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     config_path = stack_project / "lsh_stack.toml"
     config_path.write_text(
         """
+        schema_version = 3
         [core]
         devices = "../lsh-core-personal/lsh_devices.toml"
         selected_devices = ["panel"]
@@ -1227,8 +1227,8 @@ def test_lsh_stack_setup_materializes_missing_personal_projects(
     bridge_ini = (tmp_path / "lsh-bridge-personal" / "platformio.ini").read_text(encoding="utf-8")
     assert "/download/61.04.00/platform-espressif32.zip" in bridge_ini
     assert "ESP32Async/AsyncTCP @ 3.6.1" in bridge_ini
-    assert "labodj/homie-v5 @ 4.2.0" in bridge_ini
-    assert "labodj/lsh-bridge @ 2.0.0" in bridge_ini
+    assert "labodj/homie-v5 @ 4.2.1" in bridge_ini
+    assert "labodj/lsh-bridge @ 3.0.0" in bridge_ini
     assert (tmp_path / "lsh-bridge-personal" / "src" / "main.cpp").is_file()
     generated_readme = (stack_project / "generated" / "README.generated.md").read_text(
         encoding="utf-8"
@@ -1250,8 +1250,7 @@ def test_lsh_stack_setup_materializes_missing_etl_header_for_existing_core_proje
     devices_path = core_project / "lsh_devices.toml"
     devices_path.write_text(
         """
-        schema_version = 2
-
+        schema_version = 3
         [features]
         etl_profile_override_header = "lsh_etl_profile_override.h"
         """,
@@ -1323,6 +1322,7 @@ def test_lsh_stack_ota_builds_and_updates_selected_devices(
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setenv("LSH_OTA_PASSWORD", "secret")
+    monkeypatch.setattr("lsh_stack_config.operations.run_core_tool", lambda _core: "")
     monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["platformio"])
     monkeypatch.setattr("lsh_stack_config.cli_runtime.subprocess.run", fake_run)
@@ -1459,6 +1459,9 @@ def test_lsh_stack_new_supports_documented_first_use_without_sibling_repos(
 
     core_tool = project / "core" / ".pio" / "libdeps" / "core_panel" / "lsh-core" / "tools"
     core_tool.mkdir(parents=True)
+    (core_tool.parent / "library.json").write_text(
+        json.dumps({"name": "lsh-core", "version": CORE_BASELINE})
+    )
     (core_tool / "generate_lsh_static_config.py").write_text(
         "import json\nprint(" + repr(json.dumps(_starter_core_export())) + ")\n",
         encoding="utf-8",
@@ -1558,7 +1561,9 @@ def test_lsh_stack_doctor_does_not_warn_for_separate_platformio_projects(
         """,
     )
     config = load_stack_config(config_path)
-    stack = compose_stack(config, _core_export())
+    export = _core_export()
+    export["controllers"]["panel"]["buttons"][0]["networkClicks"] = []
+    stack = compose_stack(config, export)
     write_output_tree(tmp_path / "generated", config, stack)
 
     monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
@@ -1632,6 +1637,105 @@ def test_lsh_stack_doctor_uses_project_relative_missing_file_paths(
     assert str(tmp_path) not in output
 
 
+@pytest.mark.parametrize(
+    ("rule", "problem"),
+    [
+        ('actors = [{device = "lights", actuators = "all"}]', "type is required"),
+        ('type = "long"\nactors = [{device = "lights"}]', "actuators is required"),
+        ('type = "long"\nactors = [{device = "lights", actuators = []}]', "must not be empty"),
+        (
+            'type = "long"\nactors = [{device = "lights", actuators = [1], allActuators = true}]',
+            "unknown keys",
+        ),
+        (
+            'type = "long"\nactors = [{device = "lights", actuators = [1]}, '
+            '{device = "LIGHTS", actuators = "all"}]',
+            "duplicates",
+        ),
+    ],
+)
+def test_explicit_actor_selection(tmp_path: Path, rule: str, problem: str) -> None:
+    """Require the gesture and a non-empty, unambiguous set of targets."""
+    path = _write_stack_config(
+        tmp_path, '[[network_clicks]]\nsource = "panel.logic_button"\n' + rule
+    )
+    with pytest.raises(StackConfigError, match=problem):
+        load_stack_config(path)
+
+
+@pytest.mark.parametrize(
+    "setting",
+    [
+        '[broker]\nhost = "localhost"\ntimeout = 1',
+        '[broker]\nhost = "localhost"\ntimeout = "1500ms"',
+        "[coordinator]\nclick_timeout = 2",
+        '[coordinator]\nclick_timeout = "1.5s"',
+        '[coordinator]\nclick_timeout = "250 ms"',
+        '[coordinator]\nclick_timeout = "9007199254740991ms"',
+        '[bridge]\nmsgpack_frame_idle_timeout = "0ms"',
+        "[bridge]\nbootstrap_request_interval = 500",
+        '[bridge]\nbootstrap_request_interval = "2147483648ms"',
+        '[bridge]\nmsgpack_frame_idle_timeout = "4294967295ms"',
+        "[bridge]\nmax_rx_bytes_per_loop = 65536",
+        '[bridge]\nbootstrap_request_interval = "1s"\n[bridge.defines]\n'
+        "CONFIG_BOOTSTRAP_REQUEST_INTERVAL_MS = 500",
+        '[bridge]\nbuild_flags = ["-D", "CONFIG_ARDCOM_SERIAL_MSGPACK_FRAME_IDLE_TIMEOUT_MS=1"]',
+        """[bridge]\nbuild_flags = ["-D 'CONFIG_BOOTSTRAP_REQUEST_INTERVAL_MS=1'"]""",
+        """[bridge]\nbuild_flags = ["'-UCONFIG_MSG_PACK_ARDUINO'"]""",
+    ],
+)
+def test_stack_units_and_bridge_settings(tmp_path: Path, setting: str) -> None:
+    """Reject ambiguous durations and duplicate definitions before rendering."""
+    with pytest.raises(StackConfigError):
+        compose_stack(load_stack_config(_write_stack_config(tmp_path, setting)), _core_export())
+
+
+def test_exact_time_units_and_explicit_all(tmp_path: Path) -> None:
+    """Keep sub-second precision in JSON and honor explicit fleet selections."""
+    source = _write_stack_config(
+        tmp_path,
+        '[broker]\nhost = "localhost"\ntimeout = "1h"\n'
+        '[coordinator]\nclick_timeout = "1500ms"\n'
+        'initial_state_timeout = "2101127055ms"\nping_timeout = "46356092ms"\n'
+        '[[network_clicks]]\nsource="panel.logic_button"\ntype="long"\n'
+        'actors=[{device="lights", actuators="all"}]\n',
+    )
+    config = load_stack_config(source)
+    assert config.broker.timeout == 3600
+    stack = compose_stack(config, _core_export())
+    assert stack["coordinator"]["options"]["clickTimeout"] == 1.5
+    assert stack["coordinator"]["options"]["initialStateTimeout"] == 2_101_127.055
+    assert _device_entry(stack, "panel")["longClickButtons"][0]["actors"] == [
+        {"name": "lights", "actuators": "all"}
+    ]
+
+
+@pytest.mark.parametrize("key", ["lights", "lights.desk", "lights.desk.state"])
+def test_external_state_survives_context_exports(tmp_path: Path, key: str) -> None:
+    """Reserve each configured external actor's branch only in its own store."""
+    settings = f"""
+        [coordinator]
+        other_devices_prefix = "lights"
+        [node_red]
+        expose_state_key = "{key}"
+    """
+    click = """
+        [[network_clicks]]
+        source = "panel.logic_button"
+        type = "long"
+        other_actors = ["desk"]
+    """
+    with pytest.raises(StackConfigError, match=r"global\.lights\.desk"):
+        load_stack_config(_write_stack_config(tmp_path, settings + click))
+    for valid in (
+        settings,
+        settings + 'other_actors_context = "flow"\n' + click,
+        settings.replace(f'expose_state_key = "{key}"', 'expose_state_key = "lights.desk_lamp"')
+        + click,
+    ):
+        load_stack_config(_write_stack_config(tmp_path, valid))
+
+
 def test_stack_config_rejects_clicks_not_declared_as_network_clicks(tmp_path: Path) -> None:
     """The stack cannot invent coordinator actions for local-only firmware clicks."""
     config_path = _write_stack_config(
@@ -1642,6 +1746,7 @@ def test_stack_config_rejects_clicks_not_declared_as_network_clicks(tmp_path: Pa
 
         [[network_clicks]]
         source = "panel.local_only"
+        type = "long"
         actors = [{ device = "lights", actuators = "all" }]
         """,
     )
@@ -1660,6 +1765,7 @@ def test_stack_config_rejects_unknown_actuator_names(tmp_path: Path) -> None:
 
         [[network_clicks]]
         source = "panel.logic_button"
+        type = "long"
         actors = [{ device = "lights", actuators = ["missing"] }]
         """,
     )
@@ -1678,6 +1784,7 @@ def test_stack_config_rejects_duplicate_network_click_entries(tmp_path: Path) ->
 
         [[network_clicks]]
         source = "panel.logic_button"
+        type = "long"
         actors = [{ device = "lights", actuators = ["ceiling"] }]
 
         [[network_clicks]]
@@ -1701,6 +1808,7 @@ def test_stack_config_rejects_duplicate_network_click_targets(tmp_path: Path) ->
 
         [[network_clicks]]
         source = "panel.logic_button"
+        type = "long"
         actors = [
           { device = "lights", actuators = ["ceiling"] },
           { device = "lights", actuators = "all" },
@@ -1720,6 +1828,7 @@ def test_stack_config_rejects_duplicate_network_click_targets(tmp_path: Path) ->
 
         [[network_clicks]]
         source = "panel.logic_button"
+        type = "long"
         other_actors = ["zigbee_table_lamp", "zigbee_table_lamp"]
         """,
     )
@@ -1736,6 +1845,7 @@ def test_stack_config_rejects_duplicate_network_click_targets(tmp_path: Path) ->
 
         [[network_clicks]]
         source = "panel.logic_button"
+        type = "long"
         actors = [{ device = "lights", actuators = ["ceiling", "ceiling"] }]
         """,
     )
@@ -1755,6 +1865,7 @@ def test_stack_config_rejects_duplicate_resolved_actor_actuator_ids(tmp_path: Pa
 
         [[network_clicks]]
         source = "panel.logic_button"
+        type = "long"
         actors = [{ device = "lights", actuators = ["ceiling", 3] }]
         """,
     )
@@ -1781,7 +1892,9 @@ def test_stack_config_rejects_unsupported_transport_mode(tmp_path: Path) -> None
 
 
 def _local_controllers(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (root / "lsh_devices.toml").write_text("[devices.panel]\n[devices.lights]\n")
+    (root / "lsh_devices.toml").write_text(
+        "schema_version = 3\n[devices.panel]\n[devices.lights]\n"
+    )
     monkeypatch.setattr("lsh_stack_config.core_export.core_tool_candidate", lambda *_: (None, ""))
 
 
@@ -1936,8 +2049,16 @@ def test_explicit_project_link_selects_its_own_generator(tmp_path: Path) -> None
 
 def _write_stack_config(tmp_path: Path, content: str) -> Path:
     path = tmp_path / "lsh_stack.toml"
-    path.write_text(content, encoding="utf-8")
+    path.write_text("schema_version = 3\n" + content, encoding="utf-8")
     return path
+
+
+def _fake_tool(root: Path) -> Path:
+    tool = root / "tools/generate_lsh_static_config.py"
+    tool.parent.mkdir()
+    tool.touch()
+    (root / "library.json").write_text(json.dumps({"name": "lsh-core", "version": CORE_BASELINE}))
+    return tool
 
 
 def _device_entry(stack: dict[str, object], name: str) -> dict[str, object]:
@@ -1949,30 +2070,33 @@ def _controller(name: str, button: str, relay: str) -> JsonObject:
     return {
         "deviceName": name,
         "actuators": [{"name": relay, "id": 3 if relay == "ceiling" else 1}] if relay else [],
-        "buttons": [{"name": button, "id": 7 if button == "logic_button" else 1}] if button else [],
+        "buttons": [
+            {
+                "name": button,
+                "id": 7 if button == "logic_button" else 1,
+                "networkClicks": ["long"] if button == "logic_button" else [],
+            }
+        ]
+        if button
+        else [],
         "indicators": [],
         "serial": {
             "codec": "msgpack",
             "baud": 250000,
-            "timeoutMs": 5,
             "pingIntervalMs": 10000,
             "connectionTimeoutMs": 10200,
-            "bootRetryMs": 250,
         },
     }
 
 
 def _core_export() -> JsonObject:
     return {
-        "schema": "lsh-core-config/v1",
+        "schema": "lsh-core-config/v2",
         "controllers": {
             "panel": _controller("panel", "logic_button", ""),
             "lights": _controller("lights", "", "ceiling"),
         },
         "wire": {"major": 3, "deviceDetails": 1, "actuatorsState": 2, "ping": 5},
-        "networkClicks": [
-            {"device": "panel", "buttonId": 7, "button": "logic_button", "clickType": "long"}
-        ],
     }
 
 
@@ -1980,7 +2104,6 @@ def _starter_core_export() -> JsonObject:
     return {
         **_core_export(),
         "controllers": {"panel": _controller("panel", "wall_button", "light")},
-        "networkClicks": [],
     }
 
 
@@ -2020,11 +2143,17 @@ def test_incompatible_contract(tmp_path: Path, field: str, value: object) -> Non
         compose_stack(config, compact)
 
 
-def test_one_firmware_requires_compatible_links(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("field", "different"),
+    [("baud", 115200), ("codec", "json"), ("pingIntervalMs", 9800), ("connectionTimeoutMs", 10500)],
+)
+def test_one_firmware_requires_compatible_links(
+    tmp_path: Path, field: str, different: int | str
+) -> None:
     """Serial settings must match even when MQTT uses a different codec."""
     config = load_stack_config(_write_stack_config(tmp_path, ""))
     compact = _core_export()
-    compact["controllers"]["lights"]["serial"]["codec"] = "json"
+    compact["controllers"]["lights"]["serial"][field] = different
     with pytest.raises(StackConfigError, match="shared Bridge firmware"):
         compose_stack(config, compact)
     with pytest.raises(StackConfigError, match="Unsupported Core export"):

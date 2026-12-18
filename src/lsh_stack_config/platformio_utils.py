@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .errors import StackConfigError
 from .models import CoreProfileSettings
-from .paths import DEFAULT_OUTPUT_DIR, path_from
+from .paths import DEFAULT_OUTPUT_DIR, expand_home, path_from
 
 PLATFORMIO_CONFIG_ERRORS = (configparser.Error, OSError, UnicodeDecodeError)
 _GENERATED_PROFILES = {"platformio-core.ini", "platformio-bridge.ini"}
@@ -16,7 +16,9 @@ _GENERATED_PROFILES = {"platformio-core.ini", "platformio-bridge.ini"}
 
 def load_platformio_config(path: Path) -> configparser.ConfigParser:
     """Parse one PlatformIO INI file without interpolation."""
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser = configparser.ConfigParser(
+        interpolation=None, strict=False, inline_comment_prefixes=("#", ";")
+    )
     with path.open(encoding="utf-8") as handle:
         parser.read_file(handle)
     return parser
@@ -47,7 +49,8 @@ def _read_fragments(
     """Load extra configs in declaration order, resolving paths from the project root."""
     includes = parser.get("platformio", "extra_configs", fallback="")
     for pattern in section_refs(includes):
-        for name in glob.iglob(str(project / Path(pattern).expanduser()), recursive=True):  # noqa: PTH207 (absolute patterns)
+        search = project / expand_home(Path(pattern), "extra_configs")
+        for name in glob.iglob(str(search), recursive=True):  # noqa: PTH207 (absolute patterns)
             path = Path(name).resolve()
             if path in seen or not path.is_file():
                 continue
@@ -141,8 +144,9 @@ def project_core_profiles(project: Path, source: Path) -> tuple[CoreProfileSetti
 
 
 def option_values(raw: str) -> list[str]:
-    """Parse a multiline PlatformIO option into trimmed entries."""
-    return [line.strip() for line in raw.splitlines() if line.strip()]
+    """PlatformIO splits single-line lists on comma-space, multiline lists on newlines."""
+    entries = raw.split("\n" if "\n" in raw else ", ")
+    return [entry.strip() for entry in entries if entry.strip()]
 
 
 def section_refs(raw: str) -> list[str]:

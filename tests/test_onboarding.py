@@ -32,7 +32,6 @@ def _dialog(home: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]) -> 
 @pytest.mark.parametrize(
     "answers",
     [
-        ["n"],
         ["", ":quit"],
         ["", "panel", "", "light"],
         ["", "", "", "light", "R0", "", "wall", "A0", "", "", "", "n"],
@@ -41,9 +40,22 @@ def _dialog(home: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]) -> 
 def test_cancel_before_writing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]
 ) -> None:
-    """Reject unsupported hardware, explicit cancellation, EOF and declined reviews."""
+    """Reject explicit cancellation, EOF and declined reviews."""
     home = tmp_path / "home"
     assert _dialog(home, monkeypatch, answers) == 2
+    assert not home.exists()
+
+
+def test_other_boards_have_an_independent_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The downloaded launcher can direct users to projects without local docs."""
+    home = tmp_path / "home"
+    assert _dialog(home, monkeypatch, ["n"]) == 2
+    message = capsys.readouterr().err
+    assert "Mega 2560, Uno or Nano" in message
+    assert "https://github.com/labodj/labo-smart-home/" in message
+    assert "GETTING_STARTED.md#other-starting-points" in message
     assert not home.exists()
 
 
@@ -387,3 +399,24 @@ def test_scaffold_conflict(tmp_path: Path, conflict: str) -> None:
     assert cli.main(["new", str(tmp_path), "--bridge"]) == 2
     assert set(tmp_path.rglob("*")) == before
     assert occupied.read_text() == "custom"
+
+
+def test_guided_controller_reprompts_before_scaffolding(capsys: pytest.CaptureFixture[str]) -> None:
+    """Reserve the fleet name and avoid duplicate C++ macros before asking about pins."""
+    answers = iter(["all", "room__a", "room---a", "k" * 33, "room_b"])
+    key = wizard._name(lambda _: next(answers), "Core", {"room_a"}, controller=True)  # noqa: SLF001
+    assert key == "room_b"
+    output = capsys.readouterr().out
+    assert output.count("Overlapping") == 2
+    assert "every Bridge" in output
+    assert "32 max" in output
+    assert wizard._name(lambda _: "all", "relay", set()) == "all"  # noqa: SLF001
+
+
+def test_partial_bridge_keeps_local_device_names_available() -> None:
+    """Only one controller is online today. The second keeps its name for later."""
+    answers = iter(["hall", "kitchen"])
+    names = wizard._public_names(  # noqa: SLF001
+        lambda _: next(answers), ["room_one", "hall", "room_two"], ["room_one"]
+    )
+    assert names == {"room_one": "kitchen", "hall": "hall"}

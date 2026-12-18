@@ -15,13 +15,21 @@ SHARED = ("scripts/package-tools.mjs", "scripts/package-manifest.mjs", ".github/
 
 
 def parts(path: Path) -> tuple[str, str]:
-    """Keep package-specific release jobs intact. Refuse an unfamiliar boundary."""
+    """Keep editor tests and release jobs intact. Refuse an unfamiliar boundary."""
     content = path.read_text(encoding="utf-8")
     if path.suffix == ".mjs":
         return content, ""
-    head, marker, tail = content.partition("\n  publish:\n")
-    if not marker or "\n  quality:\n" not in head:
-        raise ValueError(f"Check the job names in {path} before syncing.")
+    boundary = "      # End of shared package checks\n"
+    head, marker, tail = content.partition(boundary)
+    if (
+        not marker
+        or boundary in tail
+        or not head.rstrip().endswith("\n        run: *test-consumer")
+        or "test-editor.cjs" in head
+        or "\n  quality:\n" not in head
+        or "\n  publish:\n" not in tail
+    ):
+        raise ValueError(f"Check the shared boundary after the consumer test in {path}.")
     return head, marker + tail
 
 

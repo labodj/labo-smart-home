@@ -17,6 +17,27 @@ Linux use `python3` if necessary. From a source checkout you can
 [build the same launcher](./QUALITY_GATE.md#build-a-launcher-from-source). For a project
 you already have, go directly to [changing a switch](#change-a-switch).
 
+### Check your tools
+
+Download the
+[launcher](https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz)
+into a new folder. Open a terminal in that folder. Pick one row and keep using the same
+Python command throughout the guide.
+
+| Computer | Where to type                                                        | Check for 3.11 or newer | Start the wizard                    |
+| -------- | -------------------------------------------------------------------- | ----------------------- | ----------------------------------- |
+| Windows  | Open the folder in File Explorer and choose **Open in Terminal**     | `py -3 --version`       | `py -3 lsh-stack.pyz new my-home`   |
+| macOS    | Open Terminal in the folder, or use the VS Code terminal             | `python3 --version`     | `python3 lsh-stack.pyz new my-home` |
+| Linux    | Open the folder in your file manager and choose **Open in Terminal** | `python3 --version`     | `python3 lsh-stack.pyz new my-home` |
+
+If Python is missing or too old, install [Python](https://www.python.org/downloads/) or
+use your Linux distribution's packages. Reopen the terminal and check again. For
+[PlatformIO](https://platformio.org/install), the VS Code extension is enough. Wait for
+installation to finish, open the project folder and choose **Terminal → New Terminal**.
+The launcher looks for `platformio` or `pio`, the standard PlatformIO IDE installation
+under `.platformio/penv` and finally the Python module. If a build reports an old
+Python, check the interpreter used by PlatformIO as well.
+
 ### Choose the guided answers
 
 1. Confirm the Controllino Maxi. Name your first controller `panel`, or choose a name
@@ -77,28 +98,67 @@ result with `python lsh-stack.pyz explain panel`. Replace `panel` with a key fro
    `python lsh-stack.pyz core build panel` from the installation folder. A local
    reassignment works without changing Bridge firmware, Node-RED or broker settings.
 
-[Try the complete two-relay example](https://github.com/labodj/lsh-core/tree/main/examples/one-button)
-if you want to practice on a copy. To add a relay or a controller, follow
+[Download the two-relay Maxi project](https://github.com/labodj/lsh-core/releases/latest/download/lsh-core-maxi.zip)
+to practice in a separate folder. Build once to create the ID lock. Change the button's
+target from `ceiling` to `desk` and build again. To add a relay or a controller, follow
 [one room](./examples/README.md#one-room) or
-[two rooms](./examples/README.md#two-rooms). After changing controller lists, capacity
-or network actions, run `setup` and check the generated instructions for other affected
-components.
+[two rooms](./examples/README.md#two-rooms).
+
+### Change a group, timer or action
+
+Work in the wiring file. Find the existing table first. Edit a key in place instead of
+pasting a second copy of the table. The examples below assume the names in the
+[Core cookbook](https://github.com/labodj/lsh-core/blob/main/docs/cookbook.md).
+
+| Goal                              | Smallest edit                                                                                                                                         |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Change a group everywhere         | Under `[devices.kitchen.groups]` edit `main_lights = ["ceiling", "worktop"]` once.                                                                    |
+| Add a long press to a button      | Beside its `short` add `long = { after = "900ms", action = "off", targets = "main_lights" }`.                                                         |
+| Change an existing threshold      | Edit just `after`. Remove it to inherit `long_click` from `[devices.kitchen.timing]`, then `[timing]`, then the 400 ms default.                       |
+| Add a second hold action          | Use `super_long = { action = "all_off" }` for unprotected outputs. Keep the second threshold above the first. Its default is 1 s.                     |
+| Change a scene                    | Edit the lists in `[devices.kitchen.scenes.cooking]`. Steps run in order, off, on, then toggle.                                                       |
+| Change an indicator               | Use `when = { any = "main_lights" }`. The indicator follows changes to the group.                                                                     |
+| Limit how long a relay stays on   | Set `auto_off = "45m"` for a light or `pulse = "300ms"` for a momentary output in its actuator table.                                                 |
+| Change mutually exclusive outputs | Review the [interlock recipe](https://github.com/labodj/lsh-core/blob/main/docs/cookbook.md#motor-direction-interlock) and edit its `actuators` list. |
+
+**Before uploading**, check the effects of the whole press. With only `short`, the
+action fires on press after debounce. Adding a hold moves the short action to release.
+Once a hold fires, the short action is skipped. A single continuous press can run
+**both** `long` and `super_long`.
+
+Use `python lsh-stack.pyz explain kitchen` to review the mapping and
+`python lsh-stack.pyz status` to see which outputs changed. For local actions build only
+the affected Core. Changing shared defaults can affect several controllers. For
+[cross-room actions](./examples/README.md#control-another-room), update the coordinator
+when its rules change. A change to the serial link or Bridge capacity can require new
+firmware. Run `generate` before using updated integration files. If you're unsure after
+adding a controller, run `setup`.
 
 ### Keep the project usable
 
-Back up the project folder including the wiring, `lsh_devices.lock.toml`,
-`platformio.ini`, source files, local overrides, the hidden `.lsh-stack/` folder and any
-launcher. In expanded installations keep `lsh_stack.toml` too. The lock keeps the public
-IDs stable. Never paste IDs from another installation. To keep a backup small, omit
-`.pio/` and `.build_cache/` from each project if you can download the dependencies
-again. Keep `generated/` to build the same environments directly in PlatformIO.
-
-When returning to an older installation, work on a copy. Build it once with its existing
-tools. Keep hand-written C++ projects with their original settings. Open the
-[existing wiring file](https://github.com/labodj/lsh-core/blob/main/docs/static-toml-config.md#reopen-a-project)
-and edit it directly. Running `new` is only for starting a project. Before a template
-upgrade review `python lsh-stack.pyz templates diff`. Keep custom build settings in
-`platformio.local.ini` beside the relevant `platformio.ini`.
+1. **Save the whole project folder**, including hidden files. Keep the original
+   `lsh-stack.pyz`, `lsh_devices.toml` and `lsh_devices.lock.toml` together with
+   `platformio.ini`, `src/`, `include/`, build scripts and custom profiles. Keep
+   `lsh_stack.toml`, `core/`, `bridge/` and `generated/` when present. Protect any local
+   credentials. A light backup can omit `.pio/` and `.build_cache/` if the package
+   downloads will still be available.
+2. **Preserve the version information.** The hidden `.lsh-stack/` folder holds template
+   metadata. After a successful setup, `build.txt` there records the launcher, Python,
+   PlatformIO and available package versions. The note does not contain the tools
+   themselves.
+3. **Reopen a copy with the original tools.** Start with `python lsh-stack.pyz status`
+   or build the saved environment directly in PlatformIO. A missing ID lock can change
+   which device a command reaches. Restore it from the same backup before rebuilding.
+   After moving or restoring a project, PlatformIO can clear its build cache. Run
+   `python lsh-stack.pyz setup` once in the new folder to rebuild every binary before
+   making individual changes. Check the board, keys and public IDs before uploading any
+   firmware.
+4. **Update only when you choose.** In a separate copy, compare
+   `python lsh-stack.pyz templates diff` with the new launcher before using
+   `templates apply`. Keep personal settings in `platformio.local.ini`. Use the
+   [original wiring file](https://github.com/labodj/lsh-core/blob/main/docs/static-toml-config.md#reopen-a-project)
+   for routine edits. Normal builds preserve comments. Skip automatic formatting if you
+   want to keep your notes.
 
 Already using the
 [independent Core example](https://github.com/labodj/lsh-core/tree/main/examples/one-button)?
@@ -152,6 +212,12 @@ the serial link.
 
 ## Connect one controller and bridge
 
+These commands and topics use the launcher's `panel`. With a standalone project, upload
+from PlatformIO and replace `panel` in the topics with the controller's public `name`
+(for example `kitchen` for the Maxi). Check the
+[Bridge serial settings](https://github.com/labodj/lsh-bridge#first-build) first. The
+button, relay and packed state below describe the single-relay launcher example.
+
 1. [Test the Core](#test-the-core) first. Check the
    [UART levels](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface) before
    connecting the Controllino and ESP32.
@@ -193,23 +259,49 @@ Only distributed actions need this step. For Home Assistant, choose a
 independently. To see the distributed action first, try
 [the offline demo](./README.md#try-it-without-hardware).
 
-- **Headless service.** Use the
-  [Coordinator](https://github.com/labodj/labo-smart-home-coordinator) with the command
-  in `generated/README.generated.md`. The `--stack generated/lsh-stack-config.json`
-  option includes topic and timing settings.
-- **Node-RED.** Install `node-red-contrib-lsh-logic`. For a new flow, import
-  `generated/node-red-flow.json`, select your broker in both MQTT nodes and review the
-  disabled tab before enabling it. For an existing LSH Logic node, import
-  `generated/lsh-stack-config.json` inside its editor and review the preview. Deploy
-  once. A Debug node on the Configuration output can show the subscriptions.
+### First Node-RED flow
+
+1. Use [Node.js 24 for Node-RED](https://nodered.org/docs/faq/node-versions). In
+   **Manage palette → Install** add `node-red-contrib-lsh-logic`.
+2. For a **new flow**, use **Import** and select `generated/node-red-flow.json`. The tab
+   starts disabled. Choose the broker in both MQTT nodes and check the
+   [routing example](./examples/README.md#control-another-room) before enabling the tab
+   and deploying. A Debug node on the Configuration output can show subscriptions.
+3. To **update an existing LSH Logic node**, open that node, choose **Import Stack
+   Config** and select `generated/lsh-stack-config.json`. Review the preview and choose
+   **Apply import → Done → Deploy**. Leave the existing wiring in place.
+
+### Standalone coordinator
+
+If you use npm directly, follow the
+[Coordinator](https://github.com/labodj/labo-smart-home-coordinator) command in
+`generated/README.generated.md`. The `--stack generated/lsh-stack-config.json` option
+includes topic and timing settings. Use a single coordinator for the same devices to
+avoid duplicate replies.
 
 ## Other starting points
 
-Use `new my-home --core` or `new my-home --bridge` for an editable example without
-questions. To work entirely in PlatformIO, start with the
-[controller example](https://github.com/labodj/lsh-core/tree/main/examples/multi-device-project)
-and
-[bridge example](https://github.com/labodj/lsh-bridge/tree/main/examples/basic-homie-bridge).
+Use `new my-home --core` or `new my-home --bridge` for an editable Maxi example without
+questions. To work entirely in PlatformIO, download the project for your board.
+
+| Board                     | Project                                                                                                    | What to try                                           |
+| ------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| Controllino Maxi          | [lsh-core-maxi.zip](https://github.com/labodj/lsh-core/releases/latest/download/lsh-core-maxi.zip)         | A0 toggles R0. Change the target to R1.               |
+| Arduino Mega 2560         | [lsh-core-mega2560.zip](https://github.com/labodj/lsh-core/releases/latest/download/lsh-core-mega2560.zip) | Pin 2 toggles pin 4. Inspect the scene and interlock. |
+| Arduino Uno               | [lsh-core-uno.zip](https://github.com/labodj/lsh-core/releases/latest/download/lsh-core-uno.zip)           | Pin 2 toggles pin 4. Pin 13 mirrors it.               |
+| Arduino Nano (ATmega328P) | [lsh-core-nano.zip](https://github.com/labodj/lsh-core/releases/latest/download/lsh-core-nano.zip)         | Same local example with the Nano board profile.       |
+| ESP32 Dev Module          | [lsh-bridge-esp32.zip](https://github.com/labodj/lsh-bridge/releases/latest/download/lsh-bridge-esp32.zip) | Build the network adapter for the Maxi example.       |
+
+Extract the ZIP. Open the folder with `platformio.ini` and select **Build** or run
+`platformio run` there. No checkout or launcher is needed. The first build downloads the
+dependencies.
+
+The ESP32 example expects a name up to seven characters and MessagePack at 250000 baud.
+For the three generic AVR projects, allow enough room for the name, use JSON at 115200
+baud and review the UART pins before connecting boards. See
+[Bridge settings](https://github.com/labodj/lsh-bridge#first-build) and
+[hardware notes](./HARDWARE_OVERVIEW.md).
+
 The [reference profile](./REFERENCE_STACK.md) explains topics, recovery and network
-clicks. The [stack reference](./STACK_CONFIG.md) covers daily operations, override
-files, advanced firmware profiles and local libraries.
+clicks. The [stack reference](./STACK_CONFIG.md) covers overrides, firmware profiles and
+local libraries.

@@ -34,15 +34,14 @@
 | [`homie-home-assistant-discovery`](https://github.com/labodj/homie-home-assistant-discovery)                                   | Standalone Homie-to-Home-Assistant discovery daemon and core API  |
 | [`node-red-contrib-homie-home-assistant-discovery`](https://github.com/labodj/node-red-contrib-homie-home-assistant-discovery) | Node-RED node for Homie-to-Home-Assistant MQTT discovery messages |
 
-These are generic Homie projects, not LSH components. Add them only when you want Home
-Assistant MQTT discovery from Homie metadata.
+These independent projects add Home Assistant MQTT discovery from Homie metadata.
 
 Supporting infrastructure includes the maintained
 [`homie-esp8266`](https://github.com/labodj/homie-esp8266) fork, published as
-`labodj/homie-v5`, and its upstream
-[`bertmelis/espMqttClient`](https://github.com/bertmelis/espMqttClient) backend. The old
-[`async-mqtt-client`](https://github.com/labodj/async-mqtt-client) fork remains
-available only for historical-release compatibility.
+`labodj/homie-v5`, and its
+[`bertmelis/espMqttClient`](https://github.com/bertmelis/espMqttClient) backend. The
+[`async-mqtt-client`](https://github.com/labodj/async-mqtt-client) fork is maintained
+separately.
 
 ## First Lab Path
 

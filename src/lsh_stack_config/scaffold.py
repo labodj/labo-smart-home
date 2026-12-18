@@ -111,7 +111,7 @@ def _write_files(config: StackConfig, files: dict[Path, str], *, copy_launcher: 
 def _extend_selection(source: Path, devices: list[str], *, dry_run: bool) -> int:
     """Keep the original file, including comments and custom tables, intact outside the list."""
     config = load_stack_config(source)
-    current = tuple(key.lower() for key in config.bridge.selected_devices)
+    current = config.bridge.selected_devices
     existing = current or (tuple(core_keys(config)) if devices else ())
     added = [name for name in devices if name not in existing]
     if not added:

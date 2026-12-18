@@ -123,7 +123,7 @@ def test_incompatible_manifest_prevents_ping(
 ) -> None:
     """Never use a different wire revision's opcode to probe a controller."""
     deployment = tmp_path / "deployment.json"
-    deployment.write_text(json.dumps({"schema": "lsh-stack-config/v2", "wire": wire}))
+    deployment.write_text(json.dumps({"schema": "lsh-stack-config/v3", "wire": wire}))
     connect = Mock()
     monkeypatch.setattr(ota_verify, "_connect", connect)
     with pytest.raises(ValueError, match="wire protocol"):

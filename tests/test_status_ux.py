@@ -21,7 +21,8 @@ from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.models import JsonObject, StackConfig
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import write_output_tree
-from test_stack_config import _core_export, _starter_core_export
+from lsh_stack_config.scaffold_templates import CORE_BASELINE
+from test_stack_config import _core_export, _fake_tool, _starter_core_export
 
 
 @pytest.fixture
@@ -34,8 +35,7 @@ def configured_stack(
     config = load_stack_config(root / "lsh_stack.toml")
     devices = config.core.devices
     devices.write_text(devices.read_text() + "\n[devices.lights]\n")
-    tool = root / "generator.py"
-    tool.touch()
+    tool = _fake_tool(root)
     config = replace(config, core=replace(config.core, tool=tool))
     stack = compose_stack(config, _core_export())
     write_output_tree(root / "generated", config, stack)
@@ -59,7 +59,9 @@ def test_status_identifies_generator_and_dependency_selection(
         if local:
             source = root.parent / f"lsh-{name}"
             source.mkdir()
-            (source / "library.json").write_text(json.dumps({"name": source.name}))
+            (source / "library.json").write_text(
+                json.dumps({"version": "6.0.0", "name": source.name})
+            )
             (source / "tools").mkdir()
             (source / "tools/generate_lsh_static_config.py").touch()
             development.switch_dependencies(config, root.parent, local=True, targets=(name,))
@@ -236,6 +238,12 @@ def test_lsh_stack_status_guides_fresh_project_without_core_generator(
     assert "LSH stack composer" not in output
 
 
+def _touch_firmware(path: Path) -> Path:
+    path.parent.mkdir(parents=True)
+    path.touch()
+    return path
+
+
 def test_lsh_stack_status_reports_ready_project_next_step(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -248,6 +256,9 @@ def test_lsh_stack_status_reports_ready_project_next_step(
 
     core_tool = project / "core" / ".pio" / "libdeps" / "core_panel" / "lsh-core" / "tools"
     core_tool.mkdir(parents=True)
+    (core_tool.parent / "library.json").write_text(
+        json.dumps({"name": "lsh-core", "version": CORE_BASELINE})
+    )
     (core_tool / "generate_lsh_static_config.py").write_text("", encoding="utf-8")
     config = load_stack_config(project / "lsh_stack.toml")
     write_output_tree(project / "generated", config, compose_stack(config, _starter_core_export()))
@@ -264,9 +275,7 @@ def test_lsh_stack_status_reports_ready_project_next_step(
     assert "generator path:" not in output
     assert "firmware files: 0/2 present" in output
     assert "controllers: 1 | bridges: 1" in output
-    binary = project / "core/.pio/build/core_panel/firmware.hex"
-    binary.parent.mkdir(parents=True)
-    binary.touch()
+    binary = _touch_firmware(project / "core/.pio/build/core_panel/firmware.hex")
     assert cli.main(["status"]) == 0
     assert "firmware files: 1/2 present" in capsys.readouterr().out
     assert cli.main(["status", "--verbose"]) == 0
@@ -279,9 +288,7 @@ def test_lsh_stack_status_reports_ready_project_next_step(
     assert "OTA: not configured" in output
     assert "next action:" in output
     assert "bridge build" in output.split("next action:\n")[1]
-    bridge = project / "bridge/.pio/build/bridge_release/firmware.bin"
-    bridge.parent.mkdir(parents=True)
-    bridge.touch()
+    bridge = _touch_firmware(project / "bridge/.pio/build/bridge_release/firmware.bin")
     assert cli.main(["status"]) == 0
     ready = capsys.readouterr().out
     assert "explain panel" in ready
@@ -309,9 +316,7 @@ def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
     assert cli.main(["new", str(project), "--bridge"]) == 0
     capsys.readouterr()
 
-    core_tool = project / "tools" / "generate_lsh_static_config.py"
-    core_tool.parent.mkdir()
-    core_tool.write_text("", encoding="utf-8")
+    core_tool = _fake_tool(project)
     config_path = project / "lsh_stack.toml"
     config_path.write_text(
         config_path.read_text(encoding="utf-8").replace(
@@ -353,7 +358,7 @@ def test_commands_keep_the_selected_installation(
         assert "--config" not in stack_command("setup", config, config_base_dir=b)
         if cwd == a:
             # Exercise the actual launcher with an isolated, deterministic export.
-            tool = b / "generator.py"
+            tool = _fake_tool(b)
             tool.write_text(
                 "import sys\n"
                 "if '--list-devices' in sys.argv: print('panel')\n"

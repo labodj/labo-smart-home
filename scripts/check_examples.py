@@ -56,7 +56,7 @@ with TemporaryDirectory(dir=root) as work:
         )
         parsed = json.loads(report.stdout)
         stack = json.loads((generated / "lsh-stack-config.json").read_text(encoding="utf-8"))
-        assert stack["schema"] == "lsh-stack-config/v2"
+        assert stack["schema"] == "lsh-stack-config/v3"
         assert parsed["valid"]
         if name == "network-clicks":
             options = parsed["effectiveConfig"]["coordinatorOptions"]

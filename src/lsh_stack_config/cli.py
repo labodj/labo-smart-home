@@ -10,22 +10,25 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from . import __version__, bridge_commands, standalone
+from .build_info import record_setup
 from .cli_runtime import (
     required_platformio_invocation,
     run_or_print,
     setup_platformio,
 )
 from .commands import device_arguments, stack_command
-from .composer import compose_stack
+from .composer import compose_stack, unmapped_clicks
 from .core_export import (
+    check_core_format,
     core_diagnostics,
     core_file_problems,
     core_keys,
+    core_tool_candidate,
     load_core_export,
     managed_core,
     network_core,
     project_core,
-    run_core_tool,
+    unbridged_clicks,
 )
 from .deploy import (
     bridge_usb_port,
@@ -35,8 +38,8 @@ from .development import development_status, switch_dependencies
 from .doctor import doctor_fix, profile_problems, project_warnings
 from .errors import StackConfigError
 from .launcher import lsh_stack_command
-from .models import JsonObject, StackConfig
-from .operations import bridge_operation, bridge_profile_groups
+from .models import CoreSettings, JsonObject, StackConfig
+from .operations import bridge_operation, bridge_profile_groups, prepare_bridge_files
 from .parser import load_stack_config
 from .paths import (
     DEFAULT_OUTPUT_DIR,
@@ -51,7 +54,6 @@ from .render import (
     render_core_files,
     render_report,
     stack_json,
-    write_output_tree,
     write_rendered_files,
 )
 from .render_common import (
@@ -86,12 +88,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the ``lsh-stack`` command."""
     parser = _parser()
     args, remaining = parser.parse_known_args(argv)
-    # Python 3.11 can leave the entire "-- DEVICE..." suffix unconsumed after
-    # an action and an option (e.g. bridge diagnose --dry-run -- -cabinet).
-    if args.command in {"core", "bridge"} and remaining[:1] == ["--"]:
-        args.devices.extend(remaining[1:])
-    elif remaining:
-        parser.error(f"unrecognized arguments: {' '.join(remaining)}")
+    if remaining:
+        # argparse can leave trailing names after an option in a variable-length
+        # list. Only an explicit "--" makes option-like names valid targets.
+        targets = args.libraries if args.command == "dev" else getattr(args, "devices", None)
+        end = remaining.index("--") if "--" in remaining else len(remaining)
+        if targets is None or any(item.startswith("-") for item in remaining[:end]):
+            parser.error(f"unrecognized arguments: {' '.join(remaining)}")
+        targets.extend(remaining[:end] + remaining[end + 1 :])
     handlers = {
         "new": _new,
         "setup": _setup,
@@ -156,6 +160,10 @@ def _project_command(args: argparse.Namespace) -> int | None:
         return None
     source = stack_config_path(args.config)
     args.config = source
+    if source.name == "lsh_devices.toml":
+        check_core_format(source)
+        if args.command != "dev":
+            core_tool_candidate(CoreSettings(source))
     if args.command == "bridge" and args.action == "add":
         if any(
             (
@@ -187,6 +195,7 @@ def _parser() -> argparse.ArgumentParser:
     launcher = lsh_stack_command()
     parser = argparse.ArgumentParser(
         prog="lsh-stack",
+        allow_abbrev=False,
         description="Configure local LSH controllers and optionally add an ESP32 Bridge.",
         formatter_class=formatter,
         epilog=f"""\
@@ -220,6 +229,9 @@ After USB provisioning and MQTT setup (no updates):
     _add_bridge_and_template_commands(subparsers)
     _add_dev_commands(subparsers)
     _add_inspection_commands(subparsers)
+    # Subparsers do not inherit this setting. Never accept e.g. "--a" as "--all".
+    for command in subparsers.choices.values():
+        command.allow_abbrev = False
     return parser
 
 
@@ -302,10 +314,10 @@ Update and restart two bridges:
 """,
     )
     ota.add_argument(
-        "device_args",
+        "devices",
         nargs="*",
         metavar="DEVICE",
-        help="bridge device ids to update (or explicitly use --all)",
+        help="local controller keys to update (or explicitly use --all)",
     )
     _add_firmware_options(ota)
     verification = ota.add_mutually_exclusive_group()
@@ -322,7 +334,11 @@ Update and restart two bridges:
         const="mirror",
         help="also compare every Homie actuator with the packed controller state",
     )
-    ota.add_argument("--list-devices", action="store_true", help="print bridge device ids and exit")
+    ota.add_argument(
+        "--list-devices",
+        action="store_true",
+        help="print local keys for bridged controllers and exit",
+    )
 
 
 def _add_firmware_options(parser: argparse.ArgumentParser) -> None:
@@ -430,7 +446,9 @@ def _add_inspection_commands(
         help="explain generated config for one device",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    explain.add_argument("device", metavar="DEVICE", help="controller device name to explain")
+    explain.add_argument(
+        "device", metavar="DEVICE", type=str.lower, help="local controller key to explain"
+    )
     explain.add_argument(
         "--verbose",
         "-v",
@@ -488,7 +506,10 @@ def _new(args: argparse.Namespace) -> int:
 
 
 def _templates(args: argparse.Namespace) -> int:
-    return update_templates(load_stack_config(args.config), action=args.action)
+    config = load_stack_config(args.config)
+    if args.action == "apply":
+        core_tool_candidate(config.core, config.platformio.core_project)
+    return update_templates(config, action=args.action)
 
 
 def _controller_selection(path: Path) -> tuple[StackConfig, list[str]]:
@@ -562,7 +583,9 @@ def _bridge(args: argparse.Namespace) -> int:
 def _selected_core_devices(args: argparse.Namespace, available: list[str]) -> list[str]:
     if args.all_devices and args.devices:
         raise StackConfigError("choose DEVICE or --all, not both.")
-    devices = list(dict.fromkeys(available if args.all_devices else args.devices))
+    devices = list(
+        dict.fromkeys(available if args.all_devices else (key.lower() for key in args.devices))
+    )
     if not devices:
         raise StackConfigError("select at least one DEVICE or use --all; see core list.")
     unknown = set(devices) - set(available)
@@ -592,6 +615,8 @@ def _dev(args: argparse.Namespace) -> int:
             raise StackConfigError("dev status only accepts --config.")
         return development_status(config)
 
+    # A linked checkout can change branches. Validate the replacement in
+    # switch_dependencies so an incompatible generator can still be detached.
     targets = tuple(args.libraries)
     core = not targets or "core" in targets
     if core and (config.core.tool or os.environ.get("LSH_CORE_TOOL")):
@@ -612,6 +637,7 @@ def _setup(args: argparse.Namespace, *, bridge_only: bool = False) -> int:
     config_path = args.config
     output_dir = _output_dir(config_path)
     config = load_stack_config(config_path)
+    core_tool_candidate(config.core, config.platformio.core_project)
     sys.stdout.write("[1/4] Checking prerequisites\n")
     platformio = setup_platformio(config)
     if not platformio:
@@ -627,7 +653,7 @@ def _setup(args: argparse.Namespace, *, bridge_only: bool = False) -> int:
 
     sys.stdout.write("[3/4] Validating configuration and generating files\n")
     _, stack = _compose(config)
-    written = write_output_tree(output_dir, config, stack)
+    written = prepare_bridge_files(config, stack, include_core=not bridge_only)
     _print_setup_report(config, stack, output_dir, written, scaffolded)
 
     scope = "Bridge firmware" if bridge_only else "controllers and assigned Bridge firmware"
@@ -640,6 +666,8 @@ def _setup(args: argparse.Namespace, *, bridge_only: bool = False) -> int:
         )
         return build_result
 
+    if not bridge_only:
+        record_setup(config.path.parent, platformio, list(firmware_outputs(config, stack).values()))
     sys.stdout.write("setup complete\n")
     _print_setup_next_steps(config, stack, output_dir, bridge_only=bridge_only)
     return 0
@@ -671,10 +699,10 @@ def _print_setup_report(
 def _validate_ota_selection(args: argparse.Namespace) -> None:
     """Reject ambiguous selectors before invoking the generator or any subprocess."""
     if args.list_devices and (
-        args.device_args or args.all_devices or args.debug or args.profile or args.verify
+        args.devices or args.all_devices or args.debug or args.profile or args.verify
     ):
         raise StackConfigError("ota --list-devices does not accept target/profile options.")
-    if not args.list_devices and (bool(args.device_args) == args.all_devices):
+    if not args.list_devices and (bool(args.devices) == args.all_devices):
         raise StackConfigError("choose DEVICE or --all, not both; see ota --list-devices.")
 
 
@@ -689,9 +717,7 @@ def _ota(args: argparse.Namespace) -> int:
 def _generate(args: argparse.Namespace) -> int:
     config_path = args.config
     config, stack = _compose(config_path)
-    if managed_core(config):
-        sys.stdout.write(run_core_tool(project_core(config)))
-    written = write_output_tree(_output_dir(config_path), config, stack)
+    written = prepare_bridge_files(config, stack, include_core=True)
     sys.stdout.write(render_report(config, stack))
     sys.stdout.write(output_summary(written))
     return 0
@@ -777,6 +803,8 @@ def _doctor(args: argparse.Namespace) -> int:
     if state.dependency_problem and not state.custom_overrides:
         sys.stdout.write(f"problem: {state.dependency_problem}. {next_action(state)}\n")
         return 1
+    for note in state.unmapped:
+        sys.stdout.write(f"Warning: {note}\n")
     if state.generated_problems:
         sys.stdout.write(generated_problem_report(state))
         sys.stdout.write(f"fix: {next_action(state)}, then `{stack_command('doctor', config)}`.\n")
@@ -788,9 +816,9 @@ def _doctor(args: argparse.Namespace) -> int:
     if state.warnings:
         sys.stdout.write("warnings:\n")
         sys.stdout.writelines(f"- {warning}\n" for warning in state.warnings)
-    elif not findings:
+    elif not findings and not state.unmapped:
         sys.stdout.write("No stack configuration problems found.\n")
-    return int(args.strict and (findings or bool(state.warnings)))
+    return int(args.strict and (findings or bool(state.warnings) or bool(state.unmapped)))
 
 
 def _explain(args: argparse.Namespace) -> int:
@@ -805,37 +833,27 @@ def _explain(args: argparse.Namespace) -> int:
         standalone.show_wiring(config, args.device, verbose=args.verbose)
         sys.stderr.write(f"Network configuration unavailable: {exc}\n")
         return 0
-    core_keys_in_project = core_build_keys(stack)
-    if args.device in core_keys_in_project and args.device not in bridge_devices(stack):
-        standalone.show_wiring(config, args.device, verbose=args.verbose)
+    key = args.device
+    available = core_build_keys(stack)
+    if key not in available:
+        raise StackConfigError(f"unknown device: {key}. Known devices: {', '.join(available)}.")
+    sys.stdout.write(f"LSH stack explain: {key}\n")
+    standalone.show_wiring(config, key, verbose=args.verbose, stack=stack)
+    if key not in bridge_devices(stack):
+        for note in unbridged_clicks(config.core, (key,)):
+            sys.stdout.write(f"Warning: {note}\n")
         return 0
-    system_config = json_object(json_object(stack["coordinator"])["systemConfig"])
-    system_devices = json_list(system_config["devices"], "coordinator.systemConfig.devices")
-    bridge_key, bridge_entry = _bridge_entry(stack, args.device)
-    public_name = mqtt_device_name(stack, bridge_key) if bridge_key is not None else args.device
-    system_entry = next(
-        (
-            json_object(raw_device)
-            for raw_device in system_devices
-            if json_object(raw_device).get("name") == public_name
-        ),
-        None,
-    )
-    if system_entry is None and bridge_entry is None:
-        names = sorted(
-            {str(json_object(device)["name"]) for device in system_devices}
-            | set(core_keys_in_project)
-        )
-        raise StackConfigError(f"unknown device: {args.device}. Known devices: {', '.join(names)}.")
-
-    core_key = bridge_key or args.device
-    sys.stdout.write(f"LSH stack explain: {args.device}\n")
-    standalone.show_wiring(config, core_key, verbose=args.verbose)
-    if bridge_entry is not None and bridge_key is not None:
-        _explain_bridge(config, stack, bridge_key, bridge_entry, verbose=args.verbose)
-    if args.verbose and system_entry is not None:
-        sys.stdout.write("- coordinator systemConfig entry:\n")
-        sys.stdout.write(stack_json(system_entry))
+    controller = json_object(bridge_devices(stack)[key])
+    _explain_bridge(config, stack, key, controller, verbose=args.verbose)
+    for note in unmapped_clicks(config, stack, device=key):
+        sys.stdout.write(f"Warning: {note}\n")
+    if args.verbose:
+        system = json_object(json_object(stack["coordinator"])["systemConfig"])
+        public_name = mqtt_device_name(stack, key)
+        for entry in json_list(system["devices"]):
+            if json_object(entry)["name"] == public_name:
+                sys.stdout.write("- coordinator systemConfig entry:\n")
+                sys.stdout.write(stack_json(json_object(entry)))
     return 0
 
 
@@ -932,16 +950,6 @@ def _print_setup_next_steps(
     # A successful build is stronger evidence than the timestamp on a cached image.
     guide = display_path(output_dir / "README.generated.md")
     sys.stdout.write(f"Next: follow {guide} to check one device at a time.\n")
-
-
-def _bridge_entry(stack: JsonObject, device: str) -> tuple[str | None, JsonObject | None]:
-    controllers = bridge_devices(stack)
-    if device in controllers:
-        return device, json_object(controllers[device])
-    for key, raw in controllers.items():
-        if mqtt_device_name(stack, key) == device:
-            return key, json_object(raw)
-    return None, None
 
 
 if __name__ == "__main__":

@@ -106,17 +106,17 @@ def test_one_bridge_two_local_controllers(home: Path, capsys: pytest.CaptureFixt
     assert lock.read_bytes() == ids
 
 
-def test_only_network_controllers_need_reproducible_serial_flags(home: Path) -> None:
+def test_only_network_controllers_need_matching_serial_flags(home: Path) -> None:
     """A selected Bridge must agree with the Core serial settings."""
     source = home / "lsh_devices.toml"
     original = source.read_text()
     raw = '\nbuild_flags = ["-D", "CONFIG_COM_SERIAL_BAUD=115200"]\n'
     source.write_text(original + "\n[advanced]" + raw)
-    assert cli.main(["generate"]) == 0
     before = _snapshot(home)
+    assert cli.main(["generate"]) == 2
     assert cli.main(["bridge", "add", "kitchen"]) == 2
     assert _snapshot(home) == before
-    source.write_text(original + "\n[devices.hall.advanced]" + raw)
+    source.write_text(original + "\n[devices.hall.serial]\nbridge_baud = 115200\n")
     assert cli.main(["bridge", "add", "kitchen"]) == 0
     assert cli.main(["generate"]) == 0
     before = _snapshot(home)
@@ -128,6 +128,119 @@ def test_only_network_controllers_need_reproducible_serial_flags(home: Path) -> 
     assert cli.main(["generate"]) == 0
     flags = home / "generated/platformio-bridge.ini"
     assert "CONFIG_ARDCOM_SERIAL_BAUD=115200U" in flags.read_text()
+
+
+def test_only_local_keys_select_network_devices(
+    home: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The Homie name of the sender is also the local key of the recipient."""
+    devices = home / "lsh_devices.toml"
+    devices.write_text(
+        devices.read_text()
+        .replace("devices.kitchen", "devices.Quadro")
+        .replace("devices.hall", "devices.Cucina")
+        .replace('name = "kitchen"', 'name = "cucina"')
+        .replace('name = "hall"', 'name = "piano1"')
+        .replace(
+            'short = "light"', 'short = "light"\nlong = { network = true, fallback = "do_nothing" }'
+        )
+        + '\n[devices."floor.side"]\nname = "others"\n'
+        + '[devices."floor.side".buttons.spare]\npin = "A4"\n'
+        + 'super_long = { network = true, fallback = "do_nothing" }\n'
+    )
+    assert cli.main(["generate"]) == 0
+    assert cli.main(["bridge", "add", "quadro", "CUCINA", "floor.side"]) == 0
+    source = home / "lsh_stack.toml"
+    source.write_text(
+        source.read_text()
+        + '\n[bridge.devices.CUCINA]\nusb_port = "COM4"\n'
+        + '[broker]\nhost = "localhost"\ntimeout = "3000ms"\n'
+        + '[[network_clicks]]\nsource = "Quadro.wall"\ntype = "long"\n'
+        + 'actors = [{ device = "CUCINA", actuators = ["lamp"] }]\n'
+        + '[[network_clicks]]\nsource = "floor.side.spare"\ntype = "super_long"\n'
+        + 'other_actors = ["external"]\n'
+    )
+    assert cli.main(["generate"]) == 0
+    output = home / "generated"
+    stack = json.loads((output / "lsh-stack-config.json").read_text())
+    entries = {item["name"]: item for item in stack["coordinator"]["systemConfig"]["devices"]}
+    assert entries["cucina"]["longClickButtons"] == [
+        {"id": 1, "actors": [{"name": "piano1", "actuators": [1]}]}
+    ]
+    assert entries["piano1"] == {"name": "piano1"}
+    assert entries["others"]["superLongClickButtons"] == [{"id": 1, "otherActors": ["external"]}]
+    before = _snapshot(home)
+    capsys.readouterr()
+    assert cli.main(["explain", "Quadro"]) == 0
+    report = capsys.readouterr().out
+    assert "Homie Device ID: cucina" in report
+    assert "wall.long -> cucina (Homie piano1).lamp" in report
+    assert cli.main(["explain", "cucina"]) == 0
+    report = capsys.readouterr().out
+    assert "Homie Device ID: piano1" in report
+    assert "wall.long" not in report
+    assert cli.main(["bridge", "upload", "Cucina", "--dry-run"]) == 0
+    assert "COM4" in capsys.readouterr().out
+    assert cli.main(["ota", "cucina", "--dry-run"]) == 0
+    preview = capsys.readouterr().out
+    assert "cucina (Homie piano1)" in preview
+    assert "--device-id=piano1" in preview
+    for command in (
+        ["explain"],
+        ["core", "build", "--dry-run"],
+        ["ota", "--dry-run"],
+        ["bridge", "upload", "--dry-run"],
+    ):
+        assert cli.main([*command, "piano1"]) == 2
+    assert _snapshot(home) == before
+
+
+def test_independent_serial_receivers(
+    home: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Receiver limits and boot retries are local on both sides of the link."""
+    devices = home / "lsh_devices.toml"
+    devices.write_text(
+        devices.read_text()
+        + "\n[devices.kitchen.serial]\nmax_rx_bytes_per_loop = 32\n"
+        + 'msgpack_frame_idle_timeout = "0ms"\n'
+        + "[devices.hall.serial]\nmax_rx_bytes_per_loop = 64\n"
+        + '[devices.hall.timing]\nbridge_boot_retry = "350ms"\n'
+    )
+    assert cli.main(["bridge", "add"]) == 0
+    assert cli.main(["generate"]) == 0
+    output = home / "generated"
+    flags = output / "platformio-bridge.ini"
+    for macro in (
+        "MAX_RX_BYTES_PER_LOOP",
+        "MSGPACK_FRAME_IDLE_TIMEOUT_MS",
+        "BOOTSTRAP_REQUEST_INTERVAL_MS",
+    ):
+        assert macro not in flags.read_text()
+    before = _snapshot(output)
+    monkeypatch.setattr("lsh_stack_config.cli_runtime.platformio_invocation", lambda: ["pio"])
+    devices.write_text(devices.read_text().replace("= 32", "= 16"))
+    capsys.readouterr()
+    assert cli.main(["status"]) == 0
+    report = capsys.readouterr().out
+    assert "core build kitchen" in report
+    assert "core build hall" not in report
+    assert "bridge build" not in report
+    assert "Import Stack Config" not in report
+    assert cli.main(["generate"]) == 0
+    assert _snapshot(output) == before
+    stack = home / "lsh_stack.toml"
+    stack.write_text(
+        stack.read_text().replace(
+            "[bridge]",
+            '[bridge]\nmax_rx_bytes_per_loop = 128\nmsgpack_frame_idle_timeout = "25ms"\n'
+            'bootstrap_request_interval = "2s"',
+        )
+    )
+    assert cli.main(["generate"]) == 0
+    assert "CONFIG_ARDCOM_SERIAL_MAX_RX_BYTES_PER_LOOP=128U" in flags.read_text()
+    assert "CONFIG_ARDCOM_SERIAL_MSGPACK_FRAME_IDLE_TIMEOUT_MS=25U" in flags.read_text()
+    assert "CONFIG_BOOTSTRAP_REQUEST_INTERVAL_MS=2000U" in flags.read_text()
 
 
 def test_local_operation_with_invalid_mqtt(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -177,7 +290,7 @@ def test_bridge_does_not_hide_local_button_advice(
         devices.read_text().replace(
             'short = "light"',
             'short = "light"\nlong = { after = "900ms", targets = "light" }\n'
-            'super_long = "all_off"',
+            'super_long = { action = "all_off" }',
         )
     )
     assert cli.main(["generate"]) == 0
@@ -233,7 +346,8 @@ def test_local_lifecycle(home: Path, capsys: pytest.CaptureFixture[str]) -> None
     assert "core_hall" in output
     assert "core_kitchen" in output
     assert "-e core_kitchen_debug -e core_hall_debug" in output
-    assert "short=lamp (R1)" in output
+    assert "short=" in output
+    assert "lamp (R1)" in output
     assert "--upload-port PORT" in output
     assert "OTA" not in output
     assert "bridge verify" not in output
@@ -322,15 +436,27 @@ def test_promotion(home: Path) -> None:
     assert kitchen["buttons"][0]["id"] == 91
 
 
-@pytest.mark.parametrize("stale", [standalone.OVERLAY, "lsh_devices.lock.toml"])
-def test_stale_local_files(home: Path, stale: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_lost_ids(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The launcher must not turn a missing lock into a new installation."""
+    assert cli.main(["generate"]) == 0
+    lock = home / "lsh_devices.lock.toml"
+    original = lock.read_bytes()
+    lock.unlink()
+    before = _snapshot(home)
+    capsys.readouterr()
+    for command in (["check"], ["generate"], ["core", "build", "hall"]):
+        assert cli.main(command) == 2
+        assert "Restore" in capsys.readouterr().err
+        assert before == _snapshot(home)
+    lock.write_bytes(original)
+    assert cli.main(["check", "--generated"]) == 0
+
+
+def test_stale_local_files(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A valid configuration and a missing output are two independent results."""
     assert cli.main(["generate"]) == 0
-    path = home / stale
-    if stale == standalone.OVERLAY:
-        path.write_text(path.read_text() + "\n[env:stale]\n")
-    else:
-        path.unlink()
+    path = home / standalone.OVERLAY
+    path.write_text(path.read_text() + "\n[env:stale]\n")
     before = _snapshot(home)
     capsys.readouterr()
     assert cli.main(["check"]) == 0
@@ -444,12 +570,15 @@ def test_status_without_tools(
 @pytest.mark.parametrize(
     ("setting", "message"),
     [
-        ("[coordinator]\nclick_timeout = nan", "finite"),
-        ("[coordinator]\nping_timeout = inf", "finite"),
+        ("[coordinator]\nclick_timeout = nan", "integer with a unit"),
+        ("[coordinator]\nping_timeout = inf", "integer with a unit"),
         ('[coordinator]\nwatchdog_interval = "600h"', "timer"),
-        ('[coordinator]\nclick_cleanup_interval = "0.5ms"', "timer"),
-        ("[coordinator]\ninitial_state_timeout = 2147483\nping_timeout = 0.2", "startup timer"),
-        ('[coordinator]\ninitial_state_timeout = "0ms"', "greater than zero"),
+        ('[coordinator]\nclick_cleanup_interval = "0.5ms"', "integer with a unit"),
+        (
+            '[coordinator]\ninitial_state_timeout = "2147483s"\nping_timeout = "200ms"',
+            "startup timer",
+        ),
+        ('[coordinator]\ninitial_state_timeout = "0ms"', "1.."),
         ('[broker]\nhost="localhost"\nport = 65536', "65535"),
         ('[broker]\nbase_topic = "/home/"', "unknown keys"),
         ('[coordinator]\nother_actors_topic = "/actors"', "empty topic segments"),
@@ -462,7 +591,7 @@ def test_status_without_tools(
         ("[bridge.defines]\nCONFIG_PING_INTERVAL_CONTROLLINO_MS = 0", "lsh_devices.toml"),
         ("[bridge.defines]\nCONFIG_CONNECTION_TIMEOUT_CONTROLLINO_MS = 42", "lsh_devices.toml"),
         ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TIMEOUT_MS = false", "boolean"),
-        ('[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TIMEOUT_MS = "0U"', "lsh_devices.toml"),
+        ('[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TIMEOUT_MS = "0U"', "conflicts"),
         ("[bridge.defines]\nCONFIG_MQTT_COMMAND_QUEUE_CAPACITY = 256", "1..255"),
         ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TX_PIN = 16", "bridge.tx_pin"),
         ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_RX_PIN = -1", "bridge.rx_pin"),
@@ -511,7 +640,9 @@ def test_manual_bridge_hardware(
     """Validate hand-entered IDs and explicit serial pins before generation."""
     assert cli.main(["new", str(tmp_path), "--bridge"]) == 0
     source = tmp_path / "lsh_stack.toml"
-    source.write_text(f'[core]\ndevices = "core/lsh_devices.toml"\n[bridge]\n{hardware}\n')
+    source.write_text(
+        f'schema_version = 3\n[core]\ndevices = "core/lsh_devices.toml"\n[bridge]\n{hardware}\n'
+    )
     assert cli.main(["check", "--config", str(source)]) == 2
     assert message in capsys.readouterr().err
 
@@ -598,7 +729,7 @@ def test_existing_platformio_environments(
     monkeypatch.chdir(tmp_path)
     source = tmp_path / "lsh_devices.toml"
     source.write_text(
-        'schema_version = 2\npreset = "controllino-maxi/fast-msgpack"\n'
+        'schema_version = 3\npreset = "controllino-maxi/fast-msgpack"\n'
         '[devices.kitchen]\nname = "kitchen"\n[devices.hall]\nname = "hall"\n'
     )
     ini = tmp_path / "platformio.ini"
@@ -660,3 +791,39 @@ def test_existing_platformio_environments(
     assert "otherRoom/firmware.hex" in instructions
     assert "core_prefer_system_tools" not in instructions
     assert "platformio-core.ini" not in instructions
+
+
+@pytest.mark.parametrize(
+    ("state", "settings"),
+    [
+        ("lsh", 'expose_config_key = "lsh.config"'),
+        ("lsh.state", 'expose_config_key = "lsh"'),
+        ("lsh[0]", ""),
+        ("lsh..state", ""),
+    ],
+)
+def test_invalid_context_paths_stop_generation(home: Path, state: str, settings: str) -> None:
+    """A context export would replace its parent or create an unusable key."""
+    assert cli.main(["bridge", "add"]) == 0
+    source = home / "lsh_stack.toml"
+    base = source.read_text() + "\n[node_red]\n"
+    source.write_text(base + f'expose_state_key = "{state}"\n' + settings)
+    assert cli.main(["generate"]) == 2
+    source.write_text(base + 'expose_state_key = "lsh.state"\nexpose_config_key = "lsh.config"\n')
+    assert cli.main(["check"]) == 0
+
+
+@pytest.mark.parametrize("name", ["living room", "relay.a", "lamp[0]", "-lamp", "constructor"])
+def test_external_context_requires_a_single_actor_id(
+    home: Path, capsys: pytest.CaptureFixture[str], name: str
+) -> None:
+    """Show the TOML location before any invalid Node-RED flow can be written."""
+    assert cli.main(["bridge", "add"]) == 0
+    settings = home / "lsh_stack.toml"
+    settings.write_text(
+        settings.read_text()
+        + '\n[[network_clicks]]\nsource="kitchen.wall"\ntype="long"\n'
+        + f'other_actors=["{name}"]\n'
+    )
+    assert cli.main(["generate"]) == 2
+    assert "other_actors[0] must be a simple ID" in capsys.readouterr().err

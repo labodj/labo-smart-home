@@ -38,6 +38,12 @@ def mqtt_device_name(stack: JsonObject, key: str) -> str:
     return str(controller["deviceName"])
 
 
+def bridge_label(stack: JsonObject, key: str) -> str:
+    """Make address translation explicit in previews while keeping commands local."""
+    name = mqtt_device_name(stack, key)
+    return key if name == key else f"{key} (Homie {name})"
+
+
 def bridge_devices(stack: JsonObject) -> JsonObject:
     """Only controllers selected for networking are in the deployment contract."""
     return json_object(stack["controllers"], "controllers")

@@ -9,7 +9,7 @@ from .errors import StackConfigError
 from .models import JsonObject, StackConfig
 from .render_common import json_list, json_object
 
-STACK_SCHEMA = "lsh-stack-config/v2"
+STACK_SCHEMA = "lsh-stack-config/v3"
 HOMIE_DEVICE_ID = re.compile(r"[a-z0-9-]{1,32}")
 TOPIC_SUFFIXES = {
     "input": "IN",
@@ -33,15 +33,16 @@ MQTT_MAX_TOPIC_BYTES: Final = _UINT16_MAX
 _DEFAULT_RX_TOPIC_BYTES: Final = 128
 _SERIAL_FIELDS = {
     "baud": ("ARDCOM_SERIAL_BAUD", 1, 0xFFFFFFFF),
-    "timeoutMs": ("ARDCOM_SERIAL_TIMEOUT_MS", 1, _UINT8_MAX),
-    "frameIdleTimeoutMs": ("ARDCOM_SERIAL_MSGPACK_FRAME_IDLE_TIMEOUT_MS", 1, _UINT8_MAX),
-    "maxRxBytesPerLoop": ("ARDCOM_SERIAL_MAX_RX_BYTES_PER_LOOP", 1, _UINT16_MAX),
     "pingIntervalMs": ("PING_INTERVAL_CONTROLLINO_MS", 1, _UINT16_MAX),
     "connectionTimeoutMs": ("CONNECTION_TIMEOUT_CONTROLLINO_MS", 1, _UINT16_MAX),
-    "bootRetryMs": ("BOOTSTRAP_REQUEST_INTERVAL_MS", 1, _UINT16_MAX),
 }
 
 _SERIAL_DEFINES = {f"CONFIG_{name}": (low, high) for name, low, high in _SERIAL_FIELDS.values()}
+_BRIDGE_FIELDS = {
+    "CONFIG_ARDCOM_SERIAL_MAX_RX_BYTES_PER_LOOP": "max_rx_bytes_per_loop",
+    "CONFIG_ARDCOM_SERIAL_MSGPACK_FRAME_IDLE_TIMEOUT_MS": "msgpack_frame_idle_timeout_ms",
+    "CONFIG_BOOTSTRAP_REQUEST_INTERVAL_MS": "bootstrap_request_interval_ms",
+}
 _BRIDGE_BOUNDS = {
     **_SERIAL_DEFINES,
     "EMC_MAX_TOPIC_LENGTH": (_DEFAULT_RX_TOPIC_BYTES, _UINT16_MAX),
@@ -57,10 +58,12 @@ def managed_define(name: str) -> bool:
     """Raw flags cannot override settings shared by the generator and the firmware."""
     return (
         name in _BRIDGE_BOUNDS
+        or name in _BRIDGE_FIELDS
         or name
         in {
             "HOMIE_CONVENTION_VERSION",
             "CONFIG_HOMIE_FIRMWARE_VERSION",
+            "CONFIG_ARDCOM_SERIAL_TIMEOUT_MS",
             "CONFIG_ARDCOM_SERIAL_RX_PIN",
             "CONFIG_ARDCOM_SERIAL_TX_PIN",
         }
@@ -79,19 +82,24 @@ def _validate_serial(link: JsonObject, key: str) -> None:
     if link.get("codec") not in ("json", "msgpack"):
         raise StackConfigError(f"controllers.{key}.serial.codec must be json or msgpack.")
     for field, (_, minimum, maximum) in _SERIAL_FIELDS.items():
-        if field in {"frameIdleTimeoutMs", "maxRxBytesPerLoop"} and field not in link:
-            continue
         value = link.get(field)
         if type(value) is not int or not minimum <= value <= maximum:
             raise StackConfigError(f"serial.{field} must be an integer in {minimum}..{maximum}.")
+
+    if extra := link.keys() - _SERIAL_FIELDS.keys() - {"codec"}:
+        raise StackConfigError(
+            f"Unknown serial fields in controllers.{key}: {', '.join(sorted(extra))}."
+        )
+    if cast("int", link["connectionTimeoutMs"]) <= cast("int", link["pingIntervalMs"]):
+        raise StackConfigError("serial.connectionTimeoutMs must exceed serial.pingIntervalMs.")
 
 
 def deployment_input(core_export: JsonObject) -> JsonObject:
     """Read the Core contract once. Only the launcher supplies deployment data."""
     export = json_object(core_export, "core export")
-    if export.get("schema") != "lsh-core-config/v1":
+    if export.get("schema") != "lsh-core-config/v2":
         raise StackConfigError(
-            "Unsupported Core export. Use a Core generator that produces lsh-core-config/v1."
+            "Unsupported Core export. Use a Core generator that produces lsh-core-config/v2."
         )
     controllers: JsonObject = {}
     names: set[str] = set()
@@ -113,7 +121,7 @@ def deployment_input(core_export: JsonObject) -> JsonObject:
         if serial is not None and link != serial:
             raise StackConfigError(
                 f"controllers.{key}.serial differs. One shared Bridge firmware requires "
-                "the same serial codec and timing settings."
+                "the same baud, codec, ping interval and connection timeout."
             )
         serial = link
         controllers[key] = controller
@@ -128,7 +136,6 @@ def deployment_input(core_export: JsonObject) -> JsonObject:
         "schema": STACK_SCHEMA,
         "wire": wire,
         "controllers": controllers,
-        "networkClicks": json_list(export.get("networkClicks"), "networkClicks"),
         "bridge": {"serial": serial},
     }
 
@@ -146,8 +153,7 @@ def _controller_flags(controllers: JsonObject, serial: JsonObject) -> dict[str, 
             capacities["CONFIG_MAX_NAME_LENGTH"], len(str(controller["deviceName"]).encode())
         )
     for field, (name, _, _) in _SERIAL_FIELDS.items():
-        if field in serial:
-            capacities[f"CONFIG_{name}"] = cast("int", serial[field])
+        capacities[f"CONFIG_{name}"] = cast("int", serial[field])
     return capacities
 
 
@@ -177,6 +183,11 @@ def bridge_flags(
                 f"-DCONFIG_ARDCOM_SERIAL_TX_PIN={config.bridge.tx_pin}U",
             ]
         )
+    # Omit unset receiver options so each Bridge keeps its own firmware defaults.
+    for define, field in _BRIDGE_FIELDS.items():
+        value = getattr(config.bridge, field)
+        if value is not None:
+            flags.append(f"-D{define}={value}U")
     _apply_defines(config, numbers, flags)
     check_capacity(numbers, mqtt.lsh_base_path, inbound)
     flags.extend(f"-D{name}={value}U" for name, value in numbers.items())
@@ -186,6 +197,9 @@ def bridge_flags(
 
 def _apply_defines(config: StackConfig, numbers: dict[str, int], flags: list[str]) -> None:
     for name, value in config.bridge.defines.items():
+        if name in _BRIDGE_FIELDS:
+            setting = _BRIDGE_FIELDS[name].removesuffix("_ms")
+            raise StackConfigError(f"Set {name} via bridge.{setting}.")
         if name in _SERIAL_DEFINES:
             raise StackConfigError(
                 f"Set {name} via the serial and timing options in lsh_devices.toml."
@@ -223,10 +237,4 @@ def check_capacity(numbers: dict[str, int], base: str, inbound: list[str]) -> No
         raise StackConfigError(
             f"A Bridge command or service topic exceeds EMC_MAX_TOPIC_LENGTH ({limit} bytes). "
             "Shorten mqtt.lsh_base_path or mqtt.service_topic."
-        )
-    ping = numbers["CONFIG_PING_INTERVAL_CONTROLLINO_MS"]
-    if numbers["CONFIG_CONNECTION_TIMEOUT_CONTROLLINO_MS"] <= ping:
-        raise StackConfigError(
-            "CONFIG_CONNECTION_TIMEOUT_CONTROLLINO_MS must exceed "
-            "CONFIG_PING_INTERVAL_CONTROLLINO_MS."
         )

@@ -31,7 +31,14 @@ from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.paths import stack_config_path
 from lsh_stack_config.render import generated_file_problems, write_output_tree
 from lsh_stack_config.render_node_red import node_red_settings, render_node_red_flow
-from test_stack_config import _core_export
+from test_stack_config import _core_export, _fake_tool
+
+
+def _local_export() -> JsonObject:
+    """The starter has no network gestures that need a coordinator rule."""
+    export = _core_export()
+    export["controllers"]["panel"]["buttons"][0]["networkClicks"] = []
+    return export
 
 
 @pytest.fixture
@@ -44,8 +51,9 @@ def installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Stack
     devices.write_text(devices.read_text() + "\n[devices.lights]\n")
     monkeypatch.setattr("lsh_stack_config.status.core_file_problems", lambda _: [])
     config = replace(config, broker=BrokerSettings(host="localhost"))
-    stack = compose_stack(config, _core_export())
+    stack = compose_stack(config, _local_export())
     monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
+    monkeypatch.setattr(operations, "run_core_tool", lambda _core: "")
     monkeypatch.chdir(root)
     return config, stack
 
@@ -228,6 +236,7 @@ def test_passive_diagnostics_reuses_installed_tool(
         / "bridge/.pio/libdeps/bridge_littlefs/lsh-bridge/tools/mqtt_diagnostics.py"
     )
     tool.parent.mkdir(parents=True)
+    (tool.parent.parent / "library.json").write_text('{"name":"lsh-bridge","version":"3.0.0"}')
     tool.touch()
     calls = []
     monkeypatch.setattr(
@@ -291,8 +300,7 @@ def test_freshness_checks_contents_not_just_existence(
     assert (directory / "lsh-stack-config.json").stat().st_mtime_ns == unchanged
     (directory / "platformio-core-targets.py").write_text("# corrupted\n", encoding="utf-8")
     assert any("outdated" in p for p in generated_file_problems(directory, config, stack))
-    tool = config.path.parent / "generator.py"
-    tool.touch()
+    tool = _fake_tool(config.path.parent)
     config = replace(config, core=replace(config.core, tool=tool))
     monkeypatch.setattr(status, "load_core_export", lambda _c: _core_export())
     report = status.render_stack_status(status.inspect_stack_status(config, directory))
@@ -573,7 +581,7 @@ usb_port = "/dev/test-s3"
     )
     parsed = load_stack_config(original.path)
     config = replace(parsed, broker=original.broker)
-    stack = compose_stack(config, _core_export())
+    stack = compose_stack(config, _local_export())
     monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
     return config, stack
 
@@ -636,9 +644,12 @@ def test_mixed_hardware_rejects_wrong_profile_before_execution(
     monkeypatch.setattr(
         operations, "run_or_print", lambda *_a, **_kw: pytest.fail("must not execute")
     )
-    monkeypatch.setattr(cli, "write_output_tree", lambda *_a, **_kw: pytest.fail("must not write"))
+    monkeypatch.setattr(
+        cli, "prepare_bridge_files", lambda *_a, **_kw: pytest.fail("must not write")
+    )
     monkeypatch.setattr(bridge_commands, "run_or_print", cli.run_or_print)
-    monkeypatch.setattr(bridge_commands, "write_output_tree", cli.write_output_tree)
+    monkeypatch.setattr(bridge_commands, "prepare_bridge_files", cli.prepare_bridge_files)
+    monkeypatch.setattr(operations, "prepare_bridge_files", cli.prepare_bridge_files)
     assert cli.main(arguments) == 2
 
 
@@ -674,7 +685,7 @@ def test_release_starter_wiring_and_schema_hints(
     assert "wall_button (A0)" in output
     assert "light (R0)" in output
     assert "setup" in output
-    assert tomllib.loads((root / "lsh_stack.toml").read_text())["schema_version"] == 2
+    assert tomllib.loads((root / "lsh_stack.toml").read_text())["schema_version"] == 3
     core_ini = (root / "core/platformio.ini").read_text()
     core_baseline = next(
         line.split("@")[1].strip() for line in core_ini.splitlines() if "labodj/lsh-core @" in line
@@ -700,6 +711,8 @@ def test_mixed_profiles_explain_and_setup_build_the_assigned_firmware(
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["pio"])
     monkeypatch.setattr(cli, "run_or_print", lambda cmd, **_kw: commands.append(cmd) or 0)
     monkeypatch.setattr(cli.standalone, "prepare_generator", lambda *_: 0)
+    generated = []
+    monkeypatch.setattr(operations, "run_core_tool", lambda core: generated.append(core) or "")
     assert cli.main(["setup"]) == 2
     assert not commands
     assert "[lsh_bridge_pico_littlefs]" in capsys.readouterr().err
@@ -714,6 +727,7 @@ def test_mixed_profiles_explain_and_setup_build_the_assigned_firmware(
         "extra_scripts = pre:board.py\n"
     )
     assert cli.main(["setup"]) == 0
+    assert generated == [config.core]
     assert "Next: follow generated/README.generated.md" in capsys.readouterr().out
     assert (
         "${lsh_bridge_pico_littlefs.extra_scripts}"
@@ -776,9 +790,10 @@ def test_hardware_key_and_mqtt_identity_through_build_deploy_and_ota(
     assert "default_envs = core_electrical" in ini
     assert "electrical=panel" in (output / "platformio-bridge.ini").read_text()
     assert stack["controllers"]["electrical"]["deviceName"] == "panel"
-    for name in ("electrical", "panel"):
-        assert cli.main(["explain", name]) == 0
-        assert "controller environment: core_electrical" in capsys.readouterr().out
+    assert cli.main(["explain", "ELECTRICAL"]) == 0
+    assert "controller environment: core_electrical" in capsys.readouterr().out
+    assert cli.main(["explain", "panel"]) == 2
+    assert cli.main(["ota", "panel", "--dry-run"]) == 2
     assert cli.main(["ota", "electrical", "--dry-run"]) == 0
     assert "--device-id=panel" in capsys.readouterr().out
 
@@ -874,6 +889,7 @@ def test_schema_accepts_the_same_minimal_sections_as_the_parser(tmp_path: Path) 
     """The editor and CLI accept the same omitted sections."""
     path = tmp_path / "lsh_stack.toml"
     path.write_text(
+        "schema_version = 3\n"
         '[[platformio.core_profiles]]\nname="release"\nextends="base"\ndefault=true\n'
         '[[platformio.bridge_profiles]]\nname="release"\nextends="base"\ndefault=true\n'
     )
@@ -906,27 +922,33 @@ def test_option_like_key_and_public_id_are_passed_as_data(
         / "bridge/.pio/libdeps/bridge_release/lsh-bridge/tools/mqtt_diagnostics.py"
     )
     tool.parent.mkdir(parents=True)
+    (tool.parent.parent / "library.json").write_text('{"name":"lsh-bridge","version":"3.0.0"}')
     tool.touch()
     assert cli.main(["bridge", "diagnose", "--dry-run", "--", "-cabinet"]) == 0
     assert "-- --help" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("command", ["core", "bridge"])
+@pytest.mark.parametrize("command", ["core", "bridge", "ota"])
 @pytest.mark.usefixtures("installation")
 def test_device_list_after_option_terminator(command: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Treat option-like names after -- as devices for both build commands."""
+    """Keep target selection identical across supported Python versions."""
     handler = Mock(return_value=0)
     monkeypatch.setattr(cli, f"_{command}", handler)
-    assert cli.main([command, "build", "--dry-run", "--", "-cabinet", "--all"]) == 0
+    upload = [command] if command == "ota" else [command, "upload"]
+    assert cli.main([*upload, "--dry-run", "--", "-cabinet", "--all"]) == 0
     args = handler.call_args.args[0]
     assert args.devices == ["-cabinet", "--all"]
     assert args.dry_run
     assert not args.all_devices
 
-    with pytest.raises(SystemExit) as exc:
-        cli.main([command, "build", "--unknown", "--", "-cabinet"])
-    assert exc.value.code == 2
-    handler.assert_called_once()
+    assert cli.main([*upload, "first", "--dry-run", "second"]) == 0
+    assert handler.call_args.args[0].devices == ["first", "second"]
+    handler.reset_mock()
+    for suffix in (["--unknown", "--", "-cabinet"], ["--a"], ["--al"]):
+        with pytest.raises(SystemExit) as exc:
+            cli.main([*upload, *suffix])
+        assert exc.value.code == 2
+    handler.assert_not_called()
 
 
 @pytest.mark.parametrize("fail_at", ["upload", "probe", None])

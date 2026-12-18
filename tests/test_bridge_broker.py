@@ -73,7 +73,7 @@ def _write_fleet(
         for key, name in names.items()
     }
     stack = {
-        "schema": "lsh-stack-config/v2",
+        "schema": "lsh-stack-config/v3",
         "wire": {"major": 3, "deviceDetails": 1, "actuatorsState": 2, "ping": 5},
         "controllers": devices,
         "coordinator": {

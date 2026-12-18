@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .errors import StackConfigError
 from .models import BridgeDeployTarget, JsonObject, StackConfig
+from .paths import expand_home
 from .platformio_utils import path_for_platformio
 
 
@@ -59,7 +60,7 @@ def render_bridge_ota_config(config: StackConfig) -> JsonObject:
         ("tls_keyfile", settings.tls_keyfile),
     ):
         if value is not None:
-            broker[key] = str(config.path.parent / Path(value).expanduser())
+            broker[key] = str(config.path.parent / expand_home(Path(value), f"broker.{key}"))
     if settings.tls_insecure:
         broker["tls_insecure"] = True
 

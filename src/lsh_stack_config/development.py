@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import io
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -18,6 +20,7 @@ from .platformio_utils import (
     read_platformio_config,
     section_refs,
 )
+from .scaffold_templates import CORE_BASELINE
 from .template_updates import _atomic_write, _digest, _safe_path
 
 _OVERRIDE = "platformio.local.lsh.ini"
@@ -53,11 +56,12 @@ def local_sources(project: Path) -> dict[str, Path]:
     packages = {name: key for key, (name, _) in _LIBRARIES.items()}
     for section in ini.sections():
         for entry in option_values(ini.get(section, "lib_deps", fallback="")):
-            name, separator, path = entry.partition("=symlink://")
+            name, _, spec = entry.partition("=")
+            spec = spec.strip()
             key = packages.get(name.strip())
-            if not separator or not key:
+            if not key or not spec.startswith("symlink://"):
                 continue
-            source = (project / path).resolve()
+            source = (project / spec.removeprefix("symlink://")).resolve()
             if sources.setdefault(key, source) != source:
                 raise CustomOverrideError(
                     f"Different {key} checkouts in {project}. Choose one for the project."
@@ -79,6 +83,64 @@ def _check_override(project: Path) -> None:
         )
 
 
+def pinned_version(project: Path, package: str) -> str | None:
+    """Read exact release pins from the project, including user overrides."""
+    ini = read_platformio_config(project)
+    if ini is None:
+        return None
+    name = re.escape(package)
+    pattern = re.compile(
+        rf"(?:{name}\s*=\s*)?(?:labodj/)?{name}\s*@\s*(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)"
+    )
+    pins = {
+        match[1]
+        for section in ini.sections()
+        for item in option_values(ini.get(section, "lib_deps", fallback=""))
+        if (match := pattern.fullmatch(item))
+    }
+    if len(pins) > 1:
+        raise StackConfigError(
+            f"Conflicting {package} versions in {project}. Use one version per project "
+            "or build the selected environment directly with PlatformIO."
+        )
+    return next(iter(pins), None)
+
+
+def library_version(directory: Path, package: str) -> str | None:
+    """Verify the package identity before trusting its version or running a tool."""
+    try:
+        manifest = json.loads((directory / "library.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, dict) or manifest.get("name") != package:
+        return None
+    version = manifest.get("version")
+    return version if isinstance(version, str) else None
+
+
+def require_core_version(version: object, source: Path, *, pin: str | None = None) -> None:
+    """The generator runs before compilation and must agree with the firmware."""
+    major = CORE_BASELINE.partition(".")[0]
+    if not isinstance(version, str) or not re.fullmatch(
+        rf"{major}\.\d+\.\d+(?:[-+][\w.+-]+)?", version
+    ):
+        raise StackConfigError(
+            f"{source} requires lsh-core {major}.x with library.json. "
+            f"Found {version or 'no version'}. Check lib_deps and the Core tool path."
+        )
+    if pin and version != pin:
+        raise StackConfigError(f"{source} has lsh-core {version}. The project requires {pin}.")
+
+
+def _tool_digest(tool: Path) -> bytes:
+    # Same-version development snapshots can have different imported modules.
+    digest = hashlib.sha256()
+    for path in sorted(tool.parent.rglob("*.py")):
+        digest.update(path.relative_to(tool.parent).as_posix().encode())
+        digest.update(hashlib.sha256(path.read_bytes()).digest())
+    return digest.digest()
+
+
 def project_tools(project: Path, key: str, relative: Path) -> tuple[Path, ...]:
     """Never select a random sibling checkout or a stale link after dev release."""
     source = local_sources(project).get(key)
@@ -86,7 +148,19 @@ def project_tools(project: Path, key: str, relative: Path) -> tuple[Path, ...]:
         return (source / relative,)
     package = _LIBRARIES[key][0]
     libdeps = project / ".pio" / "libdeps"
-    return tuple(sorted(libdeps.glob(f"*/{package}/{relative.as_posix()}")))
+    candidates = sorted(libdeps.glob(f"*/{package}/{relative.as_posix()}"))
+    if not candidates:
+        return ()
+    version = pinned_version(project, package)
+    versions = {path: library_version(path.parent.parent, package) for path in candidates}
+    if version:
+        candidates = [path for path in candidates if versions[path] == version]
+    if len(candidates) > 1 and len({(versions[p], _tool_digest(p)) for p in candidates}) > 1:
+        raise StackConfigError(
+            f"Different {package} tools are installed in {project}. "
+            "Pin one release in platformio.ini or select a local checkout explicitly."
+        )
+    return tuple(candidates)
 
 
 def dependency_modes(config: StackConfig) -> dict[str, Path | None]:
@@ -161,8 +235,10 @@ def _check_library(key: str, source: Path) -> None:
     package = _LIBRARIES[key][0]
     if not isinstance(manifest, dict) or manifest.get("name") != package:
         raise StackConfigError(f"Expected {package} in {path}.")
-    if key == "core" and not (source / "tools/generate_lsh_static_config.py").is_file():
-        raise StackConfigError(f"Missing Core generator in {source}.")
+    if key == "core":
+        if not (source / "tools/generate_lsh_static_config.py").is_file():
+            raise StackConfigError(f"Missing Core generator in {source}.")
+        require_core_version(manifest.get("version"), source)
 
 
 def _apply_overrides(overrides: dict[Path, str | None]) -> None:

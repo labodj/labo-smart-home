@@ -21,6 +21,7 @@ class CoreSettings:
     devices: Path
     tool: Path | None = None
     selected_devices: tuple[str, ...] = ()
+    tool_project: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,9 @@ class BridgeSettings:
     board: str | None = None
     rx_pin: int | None = None
     tx_pin: int | None = None
+    max_rx_bytes_per_loop: int | None = None
+    msgpack_frame_idle_timeout_ms: int | None = None
+    bootstrap_request_interval_ms: int | None = None
     selected_devices: tuple[str, ...] = ()
     usb_port_template: str | None = None
     devices: tuple[BridgeDeployTarget, ...] = ()

@@ -61,9 +61,9 @@ following deployment steps.
 2. `core_export.py` lists build keys separately from the optional network selection. It
    asks `lsh-core` for the public contract of the connected devices. A controller-only
    build bypasses the network contract.
-3. `controller_contract.py` reads `lsh-core-config/v1`. `composer.py` combines it with
+3. `controller_contract.py` reads `lsh-core-config/v2`. `composer.py` combines it with
    deployment choices and stores shared firmware flags once in
-   [stack JSON v2](./STACK_CONFIG.md#generated-files).
+   [stack JSON v3](./STACK_CONFIG.md#generated-files).
 4. `render_output_tree` in `render.py` pairs output paths with their contents. The
    PlatformIO, Node-RED and guide renderers consume the same settings.
 5. Generation writes changed files under `generated/`. Read-only checks use the same

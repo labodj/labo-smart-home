@@ -71,8 +71,7 @@ jobs:
       - name: Check the package actually resolved by the editor
         working-directory: node-red-contrib-lsh-logic
         run: |
-          npm ci
-          npm install --ignore-scripts --no-save "$RUNNER_TEMP"/labo-smart-home-coordinator-*.tgz
+          npm install --ignore-scripts --no-save --no-audit --no-fund "$RUNNER_TEMP"/labo-smart-home-coordinator-*.tgz
           npm ls --depth=0 labo-smart-home-coordinator
           diff -qr ../labo-smart-home-coordinator/dist node_modules/labo-smart-home-coordinator/dist
       - name: Test both readers against the same examples without MQTT

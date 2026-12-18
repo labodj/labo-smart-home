@@ -6,6 +6,7 @@ import json
 from importlib.resources import files as package_files
 from pathlib import Path
 
+from .composer import network_click_index, unmapped_clicks
 from .deploy import (
     BridgeOtaArtifacts,
     render_bridge_ota_config,
@@ -13,7 +14,7 @@ from .deploy import (
 from .development import local_sources
 from .models import JsonObject, StackConfig
 from .paths import display_path, path_from
-from .render_common import core_build_keys, json_list, json_object
+from .render_common import bridge_label, core_build_keys, json_list, json_object
 from .render_guides import render_generated_readme
 from .render_node_red import node_red_settings, render_node_red_flow
 from .render_platformio import render_core_profiles, render_platformio_bridge_ini
@@ -52,12 +53,13 @@ def render_report(config: StackConfig, stack: JsonObject) -> str:
         f"- MQTT protocol: {json_object(coordinator['options'])['protocol']}",
         f"- Core controllers: {len(core_build_keys(stack))}, with Bridge: {len(devices)}",
         f"- mapped network clicks: {len(config.network_clicks)}",
-        f"- core network-click declarations: {len(json_list(stack['networkClicks']))}",
+        f"- core network-click declarations: {len(network_click_index(stack))}",
         f"- bridge firmware: shared binary, {len(profiles)} {profile_word} "
         f"({len(bridge_flags)} build flags)",
         "- bridge upload targets:",
     ]
-    lines.extend(f"  - {device_key}" for device_key in bridge_devices)
+    lines.extend(f"  - {bridge_label(stack, key)}" for key in bridge_devices)
+    lines.extend(f"Warning: {note}" for note in unmapped_clicks(config, stack))
 
     return "\n".join(lines) + "\n"
 
@@ -169,18 +171,23 @@ def generated_file_problems(output_dir: Path, config: StackConfig, stack: JsonOb
 
 
 def check_rendered_files(files: dict[Path, str | None]) -> list[str]:
-    """Compare the planned text with disk, normalizing platform line endings."""
-    problems: list[str] = []
+    """Return user-facing problems in render order."""
+    return list(rendered_file_issues(files).values())
+
+
+def rendered_file_issues(files: dict[Path, str | None]) -> dict[Path, str]:
+    """Keep paths structured so build advice never depends on translated messages."""
+    problems: dict[Path, str] = {}
     for path, content in files.items():
         if content is None:
             if path.exists():
-                problems.append(f"obsolete {display_path(path)}. Run generate.")
+                problems[path] = f"obsolete {display_path(path)}. Run generate."
             continue
         try:
             actual = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError):
-            problems.append(f"missing or unreadable {display_path(path)}; run generate.")
+            problems[path] = f"missing or unreadable {display_path(path)}. Run generate."
             continue
         if actual != content:
-            problems.append(f"outdated {display_path(path)}; run generate.")
+            problems[path] = f"outdated {display_path(path)}. Run generate."
     return problems

@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+from .build_info import record_setup
 from .cli_runtime import (
     bootstrap_core_project,
     platformio_invocation,
@@ -16,6 +17,7 @@ from .cli_runtime import (
 from .commands import device_arguments, stack_command
 from .core_export import (
     _topology,
+    changed_controllers,
     core_diagnostics,
     core_file_problems,
     core_keys,
@@ -23,17 +25,18 @@ from .core_export import (
     core_wiring,
     installed_lsh_core_tools,
     run_core_tool,
+    unbridged_clicks,
 )
 from .deploy import pio_command
 from .doctor import profile_problems, project_warnings
 from .errors import StackConfigError
-from .models import DEFAULT_CORE_PROFILES, CoreSettings, PlatformioSettings, StackConfig
+from .models import DEFAULT_CORE_PROFILES, CoreSettings, JsonObject, PlatformioSettings, StackConfig
 from .paths import display_path
 from .platformio_utils import project_core_profiles
 from .render import check_rendered_files, write_if_changed
-from .render_common import core_build_env, default_core_profile
+from .render_common import bridge_label, core_build_env, default_core_profile
 from .render_platformio import render_core_profiles
-from .status import check_report, firmware_advice, firmware_status
+from .status import check_report, core_build_advice, firmware_advice, firmware_status
 from .template_updates import _safe_path, update_templates
 
 OVERLAY = "generated/platformio-core.ini"
@@ -114,6 +117,7 @@ def _setup(config: StackConfig, names: list[str]) -> int:
             f"Retry with {stack_command('setup', config)}.\n"
         )
         return result
+    record_setup(root, platformio, [root / ".pio/build" / env / "firmware.hex" for env in envs])
     sys.stdout.write("Core setup complete. Keep lsh_devices.lock.toml with your configuration.\n")
     for env in envs:
         sys.stdout.write(f"- {display_path(root / '.pio/build' / env / 'firmware.hex')}\n")
@@ -135,16 +139,15 @@ def _status(config: StackConfig, names: list[str], *, verbose: bool) -> None:
     root = config.path.parent
     sys.stdout.write(f"Standalone Core | {display_path(config.path)}\n")
     platformio = platformio_invocation()
-    ready = bool(platformio)
     if not platformio:
         sys.stdout.write("Install PlatformIO Core to build your controllers.\n")
     tool, source = core_tool_candidate(config.core)
+    problems: list[str] = []
     if tool is None:
-        ready = False
         sys.stdout.write("First setup will install the Core generator.\n")
     else:
-        for problem in _generated_problems(config, names):
-            ready = False
+        problems = _generated_problems(config, names)
+        for problem in problems:
             sys.stdout.write(f"{problem}\n")
     firmware: dict[Path, str] = {}
     profile = default_core_profile(config.platformio.core_profiles)
@@ -156,7 +159,12 @@ def _status(config: StackConfig, names: list[str], *, verbose: bool) -> None:
     if verbose:
         sys.stdout.write(f"Project: {root}\nPlatformIO: {platformio}\nGenerator: {source} {tool}\n")
     advice = stack_command("setup", config)
-    if ready:
+    changes = changed_controllers(tuple(names), problems)
+    if changes and platformio:
+        advice = core_build_advice(config, changes)
+    elif problems and not changes:
+        advice = stack_command("generate", config)
+    elif tool and platformio and not problems:
         advice = firmware_advice(config, firmware) or stack_command(
             "explain", config, *device_arguments(names[0])
         )
@@ -197,7 +205,9 @@ def _show_declarations(device: dict[str, object]) -> None:
                     sys.stdout.write(f"- {group}.{name}: {values}\n")
 
 
-def show_wiring(config: StackConfig, key: str, *, verbose: bool = False) -> None:
+def show_wiring(
+    config: StackConfig, key: str, *, verbose: bool = False, stack: JsonObject | None = None
+) -> None:
     """Show the editable fields, even on a computer without PlatformIO."""
     devices = _topology(config.core.devices)
     if key not in devices:
@@ -211,12 +221,16 @@ def show_wiring(config: StackConfig, key: str, *, verbose: bool = False) -> None
         sys.stdout.write(f"{key} | TOML declarations (unresolved)\n")
         _show_declarations(device)
     for click in config.network_clicks:
-        if click.source_device not in (key, device.get("name")):
+        if click.source_device != key:
             continue
         targets = [
-            f"{actor.device}.{target}"
+            f"{bridge_label(stack, actor.device) if stack else actor.device}.{target}"
             for actor in click.actors
-            for target in (("all",) if actor.actuators == "all" else actor.actuators)
+            for target in (
+                ("* (all actuators, including protected)",)
+                if actor.actuators == "all"
+                else actor.actuators
+            )
         ]
         sys.stdout.write(
             f"- Network: {click.source_button}.{click.click_type} -> "
@@ -237,16 +251,26 @@ def _doctor(config: StackConfig, names: list[str], *, strict: bool) -> int:
         sys.stdout.write("\n".join(stale) + f"\nRun {stack_command('generate', config)}.\n")
         return 1
     warnings = project_warnings(config, config.path.parent / "generated")
+    warnings.extend(unbridged_clicks(config.core, tuple(names)))
     sys.stdout.write(report or ("" if warnings else "No doctor findings.\n"))
     for warning in warnings:
         sys.stdout.write(f"warning: {warning}\n")
     return int(strict and (bool(warnings) or problems))
 
 
+def _show_network_advice(config: StackConfig, names: list[str], args: argparse.Namespace) -> None:
+    """Keep warnings scoped to the controller being inspected."""
+    if args.command in {"status", "setup", "explain", "check", "generate"}:
+        selected = (args.device,) if args.command == "explain" else tuple(names)
+        for note in unbridged_clicks(config.core, selected):
+            sys.stdout.write(f"Warning: {note}\n")
+
+
 def inspect_core(args: argparse.Namespace, source: Path) -> int:
     """Handle commands that need no MQTT deployment or stack export."""
     config = core_project(source)
     names = core_keys(config)
+    _show_network_advice(config, names, args)
     if args.command == "setup":
         return _setup(config, names)
     if args.command == "status":

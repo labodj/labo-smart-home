@@ -83,14 +83,19 @@ def render_generated_readme(config: StackConfig, stack: JsonObject, output_dir: 
         "",
         "### Node-RED",
         "",
+        "**New flow**",
+        "",
         "1. Install `node-red-contrib-lsh-logic` in Manage palette.",
         "2. Import [node-red-flow.json](./node-red-flow.json). Leave the tab disabled.",
         "3. Select the same broker in both MQTT nodes. Configure credentials and TLS there.",
         "4. Review the flow, stop any previous coordinator for this group, then enable and deploy.",
         "",
-        "Already have an LSH Logic node? Use **Import Stack Config** with "
+        "**Existing flow**",
+        "",
+        "Open the LSH Logic node. Use **Import Stack Config** with "
         "[lsh-stack-config.json](./lsh-stack-config.json), review the preview, "
-        "then select **Apply import** and **Done**. Keep the existing wiring.",
+        "then select **Apply import** and **Done**. Keep the existing wiring. "
+        "Deploy the edited node without importing another flow.",
     ]
     actors = sorted({name for click in config.network_clicks for name in click.other_actors})
     if actors:

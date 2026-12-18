@@ -55,17 +55,31 @@ For a manual check, start with the symptom.
 ## Setup cannot find a newly released firmware library
 
 If `setup` reports `UnknownPackageError`, check the library name and requested version
-against the [PlatformIO Registry](https://registry.platformio.org/). A machine that
-built an earlier release can still have an old package list. When the requested version
-is already published, retry from the installation directory with a fresh cache. On Linux
-or macOS:
+against the [PlatformIO Registry](https://registry.platformio.org/). A cached package
+list can be out of date. When the requested version is already published, retry from the
+installation directory with a fresh cache. On Linux or macOS, use a temporary directory.
 
 ```bash
-PLATFORMIO_CACHE_DIR="$(mktemp -d)" python lsh-stack.pyz setup
+PLATFORMIO_CACHE_DIR="$(mktemp -d)" python3 lsh-stack.pyz setup
+```
+
+On Windows, open a new PowerShell window in the installation directory. Close it after
+the retry to return to the usual cache.
+
+```powershell
+$env:PLATFORMIO_CACHE_DIR = Join-Path $env:TEMP ([guid]::NewGuid().ToString())
+py -3 lsh-stack.pyz setup
 ```
 
 This retry may download packages again. It keeps your project settings and existing
 PlatformIO cache.
+
+## Bridge build stops at `Path(FRAMEWORK_DIR)`
+
+If the ESP32 build reports `NoneType` at this line after switching between PlatformIO
+and pioarduino platforms, let other builds finish. Run the same `setup` or
+`platformio run` command again. PlatformIO can then reinstall the framework selected by
+the project. Leave your TOML files and ID lock in place.
 
 ## My build uses a different library than expected
 

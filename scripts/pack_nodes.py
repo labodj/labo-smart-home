@@ -39,9 +39,8 @@ def build(source: Path, work: Path, dependency: Path | None = None) -> Path:
     )
     sys.stdout.write(f"Building {source.name}\n")
     install = ("--ignore-scripts", "--prefer-offline", "--no-audit", "--no-fund")
-    npm(project, "ci", *install)
     if dependency:
-        # Use the local package during compilation as well as in the final archive.
+        # Install the candidate immediately. Its version may not exist on npm yet.
         npm(project, "install", *install, "--no-save", str(dependency))
         (name,) = manifest["dependencies"]
         installed = project / "node_modules" / name / "package.json"
@@ -50,6 +49,8 @@ def build(source: Path, work: Path, dependency: Path | None = None) -> Path:
             raise ValueError(f"{name} did not resolve to the local package.")
         manifest["dependencies"][name] = version
         manifest["bundleDependencies"] = [name]
+    else:
+        npm(project, "ci", *install)
 
     npm(project, "run", "build")
     # The palette cannot replace an already loaded version. Derive a distinct

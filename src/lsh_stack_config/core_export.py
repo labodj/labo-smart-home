@@ -11,13 +11,28 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 
-from .development import project_tools
+from .development import library_version, pinned_version, project_tools, require_core_version
 from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import CoreSettings, JsonObject, StackConfig
+from .paths import expand_home
 from .render_common import core_build_env
 
+_CORE_SCHEMA = 3
 _TOOL_RELATIVE_PATH = Path("tools/generate_lsh_static_config.py")
+
+
+def check_core_format(source: Path) -> None:
+    """Check the device file even before the first generator download."""
+    if not source.is_file():
+        return
+    try:
+        with source.open("rb") as file:
+            version = tomllib.load(file).get("schema_version")
+    except (OSError, ValueError) as exc:
+        raise StackConfigError(f"Cannot read Core configuration {source}: {exc}") from exc
+    if type(version) is not int or version != _CORE_SCHEMA:
+        raise StackConfigError(f"{source} requires integer schema_version = {_CORE_SCHEMA}.")
 
 
 def _topology(source: Path) -> dict[str, dict[str, object]]:
@@ -66,7 +81,7 @@ def core_keys(config: StackConfig, *, validate: bool = False) -> list[str]:
 
 
 def _selection(available: list[str], keys: tuple[str, ...], section: str) -> list[str]:
-    names = [name.lower() for name in keys]
+    names = list(keys)
     if len(set(names)) != len(names) or not set(names) <= set(available):
         raise StackConfigError(f"Choose {section}.selected_devices from: {', '.join(available)}.")
     return names
@@ -82,9 +97,9 @@ def network_core(config: StackConfig) -> CoreSettings:
     return replace(core, selected_devices=tuple(names))
 
 
-def load_core_export(core: CoreSettings, *, override_tool: Path | None = None) -> JsonObject:
+def load_core_export(core: CoreSettings) -> JsonObject:
     """Run the lsh-core generator and return its machine-readable export."""
-    output = run_core_tool(core, "--print-stack-config", override_tool=override_tool)
+    output = run_core_tool(core, "--print-stack-config")
 
     try:
         parsed = json.loads(output)
@@ -96,10 +111,12 @@ def load_core_export(core: CoreSettings, *, override_tool: Path | None = None) -
     return parsed
 
 
-def run_core_tool(core: CoreSettings, *options: str, override_tool: Path | None = None) -> str:
+def run_core_tool(core: CoreSettings, *options: str) -> str:
     """Delegate topology validation, ID locking and header generation to lsh-core."""
-    tool = _resolve_core_tool(core, override_tool=override_tool)
+    tool = _resolve_core_tool(core)
     args = [sys.executable, "-X", "utf8", str(tool), str(core.devices), *options]
+    if core.tool_project is not None:
+        args.extend(["--project-dir", str(core.tool_project)])
     args.extend(f"--device={device}" for device in core.selected_devices)
     try:
         completed = subprocess.run(  # noqa: S603 - local generator and explicit arguments
@@ -137,6 +154,35 @@ def core_diagnostics(core: CoreSettings) -> tuple[str, bool]:
         raise StackConfigError(f"Invalid diagnostics from the Core generator: {exc}") from exc
 
 
+def changed_controllers(names: tuple[str, ...], problems: list[str]) -> tuple[str, ...]:
+    """Only the Core can attribute stale output to a specific controller."""
+    lines = {line for problem in problems for line in problem.splitlines()}
+    return tuple(key for key in names if f"stale device: {key}" in lines)
+
+
+def unbridged_clicks(core: CoreSettings, names: tuple[str, ...]) -> tuple[str, ...]:
+    """Local-only controllers are intentionally absent from the MQTT export."""
+    if not names:
+        return ()
+    devices = _topology(core.devices)
+    notes = []
+    for key in names:
+        buttons = devices.get(key, {}).get("buttons")
+        if not isinstance(buttons, dict):
+            continue
+        for name, button in buttons.items():
+            if not isinstance(button, dict):
+                continue
+            for kind in ("long", "super_long"):
+                action = button.get(kind)
+                if isinstance(action, dict) and action.get("network") is True:
+                    notes.append(
+                        f"{key}.{name} {kind} has no Bridge in this project. "
+                        "Add a Bridge and a coordinator rule, or verify your external integration."
+                    )
+    return tuple(notes)
+
+
 def core_file_problems(config: StackConfig) -> list[str]:
     """The Core owns header paths, ID allocation and freshness checks."""
     try:
@@ -151,9 +197,7 @@ def managed_core(config: StackConfig) -> bool:
     return config.core.devices.resolve().is_relative_to(config.path.parent.resolve())
 
 
-def _resolve_core_tool(core: CoreSettings, *, override_tool: Path | None) -> Path:
-    if override_tool is not None:
-        return _existing_tool(override_tool)
+def _resolve_core_tool(core: CoreSettings) -> Path:
     candidate, _ = core_tool_candidate(core)
     if candidate is not None:
         return _existing_tool(candidate)
@@ -170,21 +214,31 @@ def project_core(config: StackConfig) -> CoreSettings:
     project = config.platformio.core_project
     if project is None or project == config.core.devices.parent:
         return config.core
-    tool, _ = core_tool_candidate(config.core, project)
-    return replace(config.core, tool=tool)
+    # Keep the search directory even before installation. A missing tool must
+    # not fall back to a different project's .pio cache beside the wiring TOML.
+    return replace(config.core, tool_project=project)
 
 
 def core_tool_candidate(core: CoreSettings, project: Path | None = None) -> tuple[Path | None, str]:
     """Resolve the same path for status, read-only validation and generation."""
+    project = project or core.tool_project or core.devices.parent
+    pin = pinned_version(project, "lsh-core")
+    if pin:
+        require_core_version(pin, project / "platformio.ini")
+
     if core.tool is not None:
-        return core.tool, "configured"
-    env_tool = os.environ.get("LSH_CORE_TOOL")
-    if env_tool:
-        return Path(env_tool).expanduser(), "LSH_CORE_TOOL"
-    tools = installed_lsh_core_tools(project or core.devices.parent)
-    if tools:
-        return tools[0], "installed at"
-    return None, "not installed yet"
+        tool, label = core.tool, "configured"
+    elif env_tool := os.environ.get("LSH_CORE_TOOL"):
+        tool, label = expand_home(Path(env_tool), "LSH_CORE_TOOL"), "LSH_CORE_TOOL"
+    else:
+        tools = installed_lsh_core_tools(project)
+        if not tools:
+            return None, "not installed yet"
+        tool, label = tools[0], "installed at"
+    if tool.is_file():
+        version = library_version(tool.resolve().parent.parent, "lsh-core")
+        require_core_version(version, tool, pin=pin)
+    return tool, label
 
 
 def installed_lsh_core_tools(project_dir: Path) -> tuple[Path, ...]:
