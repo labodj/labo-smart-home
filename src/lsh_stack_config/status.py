@@ -17,6 +17,7 @@ from .core_export import (
     managed_core,
     network_core,
 )
+from .core_inputs import BUILD_NOTE, build_note, wiring_hashes
 from .development import CustomOverrideError, dependency_modes
 from .doctor import profile_problems, project_warnings
 from .errors import StackConfigError
@@ -35,6 +36,7 @@ from .render_common import (
 
 _MAX_MISSING_GENERATED_FILES_TO_LIST = 3
 _OLDER_THAN_SHARED_TOML = "older than shared Core TOML"
+_CORE_CHANGED = "Core settings or HEX changed since build"
 _INSTALL_PLATFORMIO = f"install PlatformIO Core ({cli_runtime.PLATFORMIO_INSTALL_URL})"
 
 
@@ -100,7 +102,24 @@ def firmware_outputs(config: StackConfig, stack: JsonObject) -> dict[str, Path]:
     return outputs
 
 
-def firmware_status(config: StackConfig, path: Path, *, shared_core: bool = False) -> str:
+def firmware_report(
+    config: StackConfig, outputs: dict[str, Path], problems: list[str]
+) -> tuple[dict[Path, str], tuple[str, ...]]:
+    """Keep the exact build targets even after generate has refreshed every header."""
+    names = tuple(key for key, path in outputs.items() if path.suffix == ".hex")
+    hashes = wiring_hashes(config.core.devices)
+    firmware = {
+        path: firmware_status(config, path, hashes.get(key), shared_core=len(names) > 1)
+        for key, path in outputs.items()
+    }
+    stale = changed_controllers(names, problems)
+    affected = tuple(k for k in names if k in stale or firmware[outputs[k]] == _CORE_CHANGED)
+    return firmware, affected
+
+
+def firmware_status(
+    config: StackConfig, path: Path, wiring: str | None, *, shared_core: bool
+) -> str:
     """A newer input calls for a build check. File timestamps cannot prove a successful build."""
     if not path.is_file():
         return "missing"
@@ -116,11 +135,22 @@ def firmware_status(config: StackConfig, path: Path, *, shared_core: bool = Fals
     else:
         inputs.append(config.path.parent / "generated/platformio-bridge.ini")
     stamp = path.stat().st_mtime_ns
+    # A cache hit can restore an older HEX. Compare contents for the wiring,
+    # without claiming that custom sources or the toolchain were verified.
+    if wiring:
+        note = path.with_name(BUILD_NOTE)
+        try:
+            if note.read_text(encoding="ascii") != build_note(wiring, path):
+                return _CORE_CHANGED
+            stamp = note.stat().st_mtime_ns
+        except (OSError, UnicodeError):
+            wiring = None
     if any(p.is_file() and p.stat().st_mtime_ns > stamp for p in inputs):
         return "older than configuration"
-    # A local button edit dates the whole TOML, even for unaffected controllers.
+    # Independent projects without a build note only have file dates.
     if (
-        path.suffix == ".hex"
+        not wiring
+        and path.suffix == ".hex"
         and config.core.devices.is_file()
         and config.core.devices.stat().st_mtime_ns > stamp
     ):
@@ -256,12 +286,10 @@ def inspect_stack_status(
             core_issues = core_file_problems(config) if managed_core(config) else []
             problems.extend(core_issues)
             unmapped = unmapped_clicks(config, stack)
-            firmware = {
-                path: firmware_status(config, path, shared_core=len(controllers) > 1)
-                for path in firmware_outputs(config, stack).values()
-            }
-            if not generated_missing:
-                affected = changed_controllers(controllers, core_issues)
+            firmware, affected = firmware_report(
+                config, firmware_outputs(config, stack), core_issues
+            )
+            if not generated_missing and (problems or affected):
                 deployment = output_dir / "lsh-stack-config.json"
                 changes = _change_advice(
                     config,
@@ -327,6 +355,8 @@ def _summary(status: StackStatus) -> list[str]:
         artifacts += f", {older} older than configuration"
     if shared := builds.count(_OLDER_THAN_SHARED_TOML):
         artifacts += f", {shared} {_OLDER_THAN_SHARED_TOML}"
+    if changed := builds.count(_CORE_CHANGED):
+        artifacts += f", {changed} with changed Core settings or HEX"
     return [
         f"Labo Smart Home {__version__} | {status.config.path.parent.name}",
         f"- {counts}",
@@ -458,7 +488,7 @@ def _project_action(status: StackStatus) -> str:
             f"resolve dependency overrides: {status.dependency_problem} "
             f"Then run {stack_command('dev', config, 'status')}"
         )
-    if status.generated_problems:
+    if status.generated_problems or status.changes:
         return "\n".join(status.changes) or f"run {stack_command('generate', config)}"
     if status.warnings:
         return f"run {stack_command('doctor', config)}"

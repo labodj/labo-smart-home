@@ -17,7 +17,6 @@ from .cli_runtime import (
 from .commands import device_arguments, stack_command
 from .core_export import (
     _topology,
-    changed_controllers,
     core_diagnostics,
     core_file_problems,
     core_keys,
@@ -36,7 +35,7 @@ from .platformio_utils import project_core_profiles
 from .render import check_rendered_files, write_if_changed
 from .render_common import bridge_label, core_build_env, default_core_profile
 from .render_platformio import render_core_profiles
-from .status import check_report, core_build_advice, firmware_advice, firmware_status
+from .status import check_report, core_build_advice, firmware_advice, firmware_report
 from .template_updates import _safe_path, update_templates
 
 OVERLAY = "generated/platformio-core.ini"
@@ -149,17 +148,17 @@ def _status(config: StackConfig, names: list[str], *, verbose: bool) -> None:
         problems = _generated_problems(config, names)
         for problem in problems:
             sys.stdout.write(f"{problem}\n")
-    firmware: dict[Path, str] = {}
     profile = default_core_profile(config.platformio.core_profiles)
-    for name in names:
-        env = core_build_env(config, name, profile)
-        path = root / ".pio/build" / env / "firmware.hex"
-        firmware[path] = firmware_status(config, path, shared_core=len(names) > 1)
+    outputs = {
+        name: root / ".pio/build" / core_build_env(config, name, profile) / "firmware.hex"
+        for name in names
+    }
+    firmware, changes = firmware_report(config, outputs, problems)
+    for name, path in outputs.items():
         sys.stdout.write(f"- {name}: {firmware[path]} ({display_path(path)})\n")
     if verbose:
         sys.stdout.write(f"Project: {root}\nPlatformIO: {platformio}\nGenerator: {source} {tool}\n")
     advice = stack_command("setup", config)
-    changes = changed_controllers(tuple(names), problems)
     if changes and platformio:
         advice = core_build_advice(config, changes)
     elif problems and not changes:

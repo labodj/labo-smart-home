@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from importlib.resources import files as package_files
 
 CORE_BASELINE = "6.0.0"
 
@@ -152,13 +153,10 @@ build_flags =
     -g3
 """
 
-CORE_BOOTSTRAP_SCRIPT_TEMPLATE = """\
-\"\"\"Bootstrap lsh-core's TOML pre-build hook before the first stack generation.\"\"\"
-
-from __future__ import annotations
-
-import json
-from pathlib import Path
+# Direct PlatformIO builds and the standalone launcher use the same comparison.
+CORE_BOOTSTRAP_SCRIPT_TEMPLATE = (
+    package_files("lsh_stack_config").joinpath("core_inputs.py").read_text(encoding="utf-8")
+    + """
 
 Import(\"env\")
 
@@ -201,7 +199,26 @@ else:
         \"lsh-core is not installed yet. Run the setup command in the project README, \"
         \"then build your selected controller again.\"
     )
+
+
+def _record_build(source, target, env):
+    firmware = Path(env.subst("$BUILD_DIR")) / "firmware.hex"
+    note = firmware.with_name(BUILD_NOTE)
+    if firmware.is_file() and not note.is_symlink():
+        try:
+            note.write_text(build_note(_wiring, firmware), encoding="ascii")
+        except OSError:
+            print("Could not save the optional Core build note.")
+
+
+# Capture inputs before compilation, after the Core has assigned IDs.
+_config = env.GetProjectOption("custom_lsh_config") or "lsh_devices.toml"
+_source = Path(env.subst("$PROJECT_DIR")) / _config
+_wiring = wiring_hashes(_source).get(env.GetProjectOption("custom_lsh_device").lower())
+if _wiring:
+    env.AddPostAction("buildprog", _record_build)
 """
+)
 
 CORE_MAIN_TEMPLATE = """#include <lsh.hpp>
 

@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from lsh_stack_config import cli, standalone
+from lsh_stack_config.core_inputs import BUILD_NOTE, build_note, wiring_hashes
 
 TOOL = Path(__file__).resolve().parents[2] / "lsh-core/tools/generate_lsh_static_config.py"
 
@@ -398,6 +399,58 @@ def test_cached_build_advice(
     assert "hall: older than shared Core TOML" in report
     assert "core build --all" not in report
     assert "Only build controllers affected" in report
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_status_tracks_each_built_core(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    connected: bool,
+) -> None:
+    """Regeneration is not compilation. Only a built HEX satisfies a local edit."""
+    monkeypatch.setattr(standalone, "platformio_invocation", lambda: ["platformio"])
+    monkeypatch.setattr(
+        "lsh_stack_config.cli_runtime.platformio_invocation", lambda: ["platformio"]
+    )
+    if connected:
+        assert cli.main(["bridge", "add"]) == 0
+    assert cli.main(["generate"]) == 0
+    source = home / "lsh_devices.toml"
+    original = source.read_text()
+    binaries = home / ".pio/build"
+
+    def build(key: str) -> Path:
+        path = binaries / f"core_{key}/firmware.hex"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(key)
+        os.utime(path, (1, 1))  # Cached file restored with the original date.
+        path.with_name(BUILD_NOTE).write_text(build_note(wiring_hashes(source)[key], path))
+        return path
+
+    def report() -> str:
+        capsys.readouterr()
+        assert cli.main(["status"]) == 0
+        return capsys.readouterr().out
+
+    build("hall")
+    build("kitchen")
+    source.write_text(original + "\n# A note for the next owner.\n")
+    assert "core build" not in report()
+    source.write_text(original.replace('"R0"', '"R2"'))
+    assert "core build kitchen\n" in report()
+    assert cli.main(["generate"]) == 0
+    assert "core build kitchen\n" in report()
+    ready = build("kitchen")
+    assert "core build" not in report()
+    ready.write_text("a different HEX")
+    assert "core build kitchen\n" in report()
+    build("kitchen")
+    source.write_text(source.read_text() + '\n[timing]\nlong_click = "800ms"\n')
+    assert cli.main(["generate"]) == 0
+    result = report()
+    assert "core build kitchen hall" in result or "core build hall kitchen" in result
 
 
 def test_promotion(home: Path) -> None:

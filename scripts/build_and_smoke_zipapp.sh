@@ -45,6 +45,7 @@ cp "$archive" "$tmpdir/lsh-stack.pyz"
   else
     python lsh-stack.pyz setup
     test -s core/.pio/build/core_panel/firmware.hex
+    test -s core/.pio/build/core_panel/.lsh-core.sha256
     test -s bridge/.pio/build/bridge_release/firmware.bin
     report_phase "Core and Bridge setup (pinned)"
     # CI compares release digests. Avoid a duplicate build for identical archives.

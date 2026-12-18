@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use Labo Smart Home in your work, please cite this release."
 title: "Labo Smart Home"
 type: software
-version: "2.0.0"
+version: "2.0.1"
 date-released: "2026-12-18"
 authors:
   - family-names: "Labardi"

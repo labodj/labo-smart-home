@@ -134,6 +134,13 @@ when its rules change. A change to the serial link or Bridge capacity can requir
 firmware. Run `generate` before using updated integration files. If you're unsure after
 adding a controller, run `setup`.
 
+After a Core build, `status` compares the wiring and IDs of each controller with its own
+HEX file. This works even after `generate` or a direct PlatformIO build. Changing only a
+comment leaves the comparison unchanged. The two hashes live in the disposable
+`.pio/build/` directory. Without them, the launcher can only use file dates and the
+checks on generated headers. Rebuild after changing custom source code or your
+toolchain.
+
 ### Keep the project usable
 
 1. **Save the whole project folder**, including hidden files. Keep the original

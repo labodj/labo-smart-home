@@ -951,7 +951,11 @@ def test_core_bootstrap_follows_platformio_symlink_dependency(tmp_path: Path) ->
     )
     project = project.rename(project.with_name("moved"))
     fake_env = SimpleNamespace(
-        subst=lambda value: {"$PROJECT_DIR": str(project), "$PIOENV": "core_panel"}[value]
+        subst=lambda value: {"$PROJECT_DIR": str(project), "$PIOENV": "core_panel"}[value],
+        GetProjectOption={
+            "custom_lsh_config": "lsh_devices.toml",
+            "custom_lsh_device": "panel",
+        }.__getitem__,
     )
     namespace = {"Import": lambda _name: None, "env": fake_env}
 
