@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 import tomllib
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -196,11 +197,26 @@ def _anchors(path: Path) -> set[str]:
 
 
 def test_public_images() -> None:
-    """A converted photo must not bring EXIF, XMP or color profiles back into the repo."""
+    """Keep vector artwork self-contained and photos free of camera metadata."""
     for path in (ROOT / "assets").rglob("*"):
         if not path.is_file():
             continue
         data = path.read_bytes()
+        if path.suffix == ".svg":
+            text = data.decode("utf-8")
+            assert "<!" not in text, path
+            assert "<?" not in text, path
+            svg = ET.fromstring(text)  # noqa: S314 - Local artwork, declarations rejected above.
+            namespace = "{http://www.w3.org/2000/svg}"
+            assert svg.tag == namespace + "svg", path
+            assert svg.get("viewBox"), path
+            for element in svg.iter():
+                assert element.tag.startswith(namespace), path
+                tag = element.tag.removeprefix(namespace)
+                assert tag not in {"metadata", "script", "image"}, path
+                assert not any(key.startswith("{") for key in element.attrib), path
+                assert element.get("href", "#").startswith("#"), path
+            continue
         assert path.suffix == ".webp", path
         assert data[:4] + data[8:12] == b"RIFFWEBP", path
         assert int.from_bytes(data[4:8], "little") + 8 == len(data), path

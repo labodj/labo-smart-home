@@ -1,8 +1,8 @@
-<h1 align="center"><picture><source media="(prefers-color-scheme: dark)"
-  srcset="./assets/lsh-dark.webp"
-><img width="96" height="96" alt=""
-  src="./assets/lsh.webp"
-></picture><br>Labo Smart Home</h1>
+<h1 align="center">
+  <img width="96" height="96" alt=""
+    src="./assets/lsh.svg"><br>
+  Labo Smart Home
+</h1>
 
 <p align="center">
   <a href="https://github.com/labodj/labo-smart-home/releases/latest"><img
@@ -153,8 +153,8 @@ describes what each device can do.
   LSH controller and Bridge.
 
 <picture>
-  <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.webp">
-  <img src="./assets/how-it-works.webp"
+  <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.svg">
+  <img src="./assets/how-it-works.svg"
     alt="The Core switches a light locally. The optional Bridge adds MQTT.">
 </picture>
 

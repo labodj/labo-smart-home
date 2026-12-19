@@ -37,8 +37,8 @@ The Core runs local controls on its own. Add the ESP32 Bridge and an MQTT broker
 share state and receive commands.
 
 <picture>
-  <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.webp">
-  <img src="./assets/how-it-works.webp"
+  <source media="(max-width: 640px)" srcset="./assets/how-it-works-mobile.svg">
+  <img src="./assets/how-it-works.svg"
     alt="The Core switches a light locally. The optional Bridge adds MQTT.">
 </picture>
 

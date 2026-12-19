@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-label="Labo Smart Home"
+     color="#0b4248" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <style>
+    @media (prefers-color-scheme: dark) {
+      svg { color: #6ee0ca }
+      .edge { stroke: #0d1117 }
+      .light { fill: #ffb33f }
+      .signal { stroke: #ffb33f }
+    }
+  </style>
+  <g class="edge" stroke="#fff">
+    <use href="#home" stroke-width="27"/>
+    <use href="#wire" stroke-width="18"/>
+  </g>
+  <g stroke="currentColor" stroke-width="21">
+    <path id="home" d="m17 120 95-82q16-14 32 0l95 82M40 104v81q0 30 30 30h36m110-111v81q0 30-30 30h-36"/>
+    <g stroke-width="13">
+      <path id="wire" d="M128 35v59"/>
+    </g>
+  </g>
+  <path class="light" fill="#ffa329" fill-rule="evenodd" d="M82 141q4-35 34-43v-7q0-5 5-5h14q5 0 5 5v7q30 8 34 43 1 7-6 7H88q-7 0-6-7m46-28c-11-13-28-1-17 12l17 15 17-15c11-13-6-25-17-12"/>
+  <path class="signal" stroke="#ffa329" stroke-width="11" d="M128 166v21m-24-21-10 15m58-15 10 15"/>
+</svg>

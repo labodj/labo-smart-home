@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="538" fill="none" stroke-linecap="round" stroke-linejoin="round" font-family="system-ui, sans-serif" viewBox="0 0 960 538"
+     role="img" aria-label="The Core reads a wall button and controls a light locally. A serial connection to an optional ESP32 Bridge adds MQTT. A Coordinator or LSH Logic in Node-RED can link rooms. Discovery connects Home Assistant.">
+  <defs>
+    <radialGradient id="b">
+      <stop stop-color="#ffbf4b" stop-opacity=".21"/>
+      <stop offset="1" stop-color="#ffb33f" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="a" x1="0%" x2="95%" y1="50%" y2="50%">
+      <stop stop-color="#10373b"/>
+      <stop offset="1" stop-color="#123434"/>
+    </linearGradient>
+  </defs>
+  <rect width="960" height="538" fill="#0d202b" rx="26"/>
+  <rect width="936" height="188" x="12" y="12" fill="url(#a)" stroke="#28524e" stroke-width="1.5" rx="18"/>
+  <text x="34" y="48" fill="#effbf9" font-size="23" font-weight="700">Local control</text>
+  <text x="925" y="47" fill="#6ee0ca" font-size="19" font-weight="600" text-anchor="end">Works offline</text>
+  <path stroke="#6ee0ca" stroke-width="3" d="m774 40 4 4 9-10"/>
+  <g stroke="#6ee0ca" transform="translate(151 106)">
+    <rect width="60" height="62" x="-30" y="-31" fill="#19494b" stroke-width="3.8" rx="11"/>
+    <rect width="36" height="38" x="-18" y="-19" fill="#0e3339" stroke-width="2.7" rx="5"/>
+    <path stroke-width="3.6" d="M-10 10h20"/>
+  </g>
+  <path stroke="#6ee0ca" stroke-width="6.891" d="m443.578 103.375 31.172-26.906q5.25-4.594 10.5 0l31.172 26.906m-65.297-5.25v26.578q0 9.844 9.844 9.844h11.812m36.094-36.422v26.578q0 9.844-9.844 9.844H487.22"/>
+  <path stroke="#6ee0ca" stroke-width="3.609" d="M473.766 92.547v6.562M480 92.547v6.562m6.234-6.562v6.562m-12.468 19.032v6.234m6.234-6.234v6.234m6.234-6.234v6.234m-22.312-22.312h6.562m-6.562 6.234h6.562m-6.562 6.234h6.562m19.032-12.469h6.562m-6.562 6.235h6.562m-6.562 6.234h6.562"/>
+  <path fill="#ffb33f" fill-rule="evenodd" d="M473.11 96.156h13.78q5.25 0 5.25 5.25v13.781q0 5.25-5.25 5.25h-13.78q-5.25 0-5.25-5.25v-13.78q0-5.25 5.25-5.25m6.89 8.367c-4.15-4.905-10.566-.377-6.415 4.529l6.415 5.66 6.415-5.66c4.15-4.906-2.264-9.434-6.415-4.529"/>
+  <g transform="translate(809 106)">
+    <circle cy="2" r="69" fill="url(#b)"/>
+    <path stroke="#ffb33f" stroke-width="4" d="M0-37v16m-7-14H7"/>
+    <path fill="#ffb33f" fill-rule="evenodd" d="M-25 6q0-20 19-24v-4q0-3 3-3h6q3 0 3 3v4q19 4 19 24 0 3-3 3h-44q-3 0-3-3M0-7c-6-7-16 0-8 7l8 6 8-6c8-7-2-14-8-7"/>
+    <path stroke="#ffb33f" stroke-width="4.7" d="M0 20v15m-14-15-7 10m35-10 7 10"/>
+  </g>
+  <g transform="translate(213 106)">
+    <path stroke="#6ee0ca" stroke-width="3" d="M0 0h195m-8-7 8 7-8 7"/>
+    <circle r="4" fill="#6ee0ca"/>
+  </g>
+  <g transform="translate(552 106)">
+    <path stroke="#ffb33f" stroke-width="3" d="M0 0h195m-8-7 8 7-8 7"/>
+    <circle r="4" fill="#ffb33f"/>
+  </g>
+  <text x="151" y="173" fill="#effbf9" font-size="23" font-weight="620" text-anchor="middle">Wall button</text>
+  <text x="480" y="173" fill="#effbf9" font-size="24" font-weight="720" text-anchor="middle">LSH Core</text>
+  <text x="809" y="173" fill="#effbf9" font-size="23" font-weight="620" text-anchor="middle">Relay &amp; light</text>
+  <text x="34" y="243" fill="#effbf9" font-size="23" font-weight="700">Optional network</text>
+  <path stroke="#a3bfca" stroke-width="2.6" d="M480 187v78m7-8-7 8-7-8m14-62-7-8-7 8"/>
+  <text x="501" y="232" fill="#a3bfca" font-size="19" font-weight="530">Serial (UART)</text>
+  <rect width="276" height="76" x="342" y="275" fill="#153540" stroke="#305059" stroke-width="1.5" rx="19"/>
+  <g transform="translate(357.5 284.5)scale(.22266)">
+    <path stroke="#6ee0ca" stroke-width="21" d="m17 120 95-82q16-14 32 0l95 82M40 104v81q0 30 30 30h36m110-111v81q0 30-30 30h-36"/>
+    <path stroke="#6ee0ca" stroke-width="12" d="M92 96q36-34 72 0m-56 15q20-18 40 0"/>
+    <circle cx="128" cy="126" r="7" fill="#6ee0ca"/>
+    <path fill="#ffb33f" fill-rule="evenodd" d="M63 150q0-6 6-6h118q6 0 6 6v5q0 6-6 6h-5v17q0 7-7 7h-8q-5 0-7-6c-7-27-57-27-64 0q-2 6-7 6h-8q-7 0-7-7v-17h-5q-6 0-6-6Z"/>
+  </g>
+  <text x="507" y="321" fill="#effbf9" font-size="24" font-weight="690" text-anchor="middle">ESP32 Bridge</text>
+  <path stroke="#a3bfca" stroke-width="2.6" d="M480 362v45m7-8-7 8-7-8m14-29-7-8-7 8"/>
+  <text x="501" y="392" fill="#a3bfca" font-size="19" font-weight="530">Wi-Fi</text>
+  <rect width="260" height="76" x="350" y="418" fill="#153540" stroke="#305059" stroke-width="1.5" rx="19"/>
+  <g transform="translate(392 456)">
+    <path stroke="#6ee0ca" stroke-width="2.5" d="M-15-12h30L0 14ZM0 14v-26"/>
+    <circle cx="-15" cy="-12" r="7" fill="#6ee0ca"/>
+    <circle cx="-15" cy="-12" r="3" fill="#153540"/>
+    <circle cx="15" cy="-12" r="7" fill="#6ee0ca"/>
+    <circle cx="15" cy="-12" r="3" fill="#153540"/>
+    <circle cy="14" r="7" fill="#6ee0ca"/>
+    <circle cy="14" r="3" fill="#153540"/>
+  </g>
+  <text x="505" y="464" fill="#effbf9" font-size="24" font-weight="690" text-anchor="middle">MQTT broker</text>
+  <path stroke="#a3bfca" stroke-width="2.6" d="M284 455h53m-8-7 8 7-8 7m-37-14-8 7 8 7m331-7h53m-8-7 8 7-8 7m-37-14-8 7 8 7"/>
+  <g transform="translate(129 377)scale(.1875)">
+    <path stroke="#6ee0ca" stroke-width="21" d="m17 120 95-82q16-14 32 0l95 82M40 104v81q0 30 30 30h36m110-111v81q0 30-30 30h-36"/>
+    <path stroke="#6ee0ca" stroke-width="12" d="M128 82v24m-49 63 27-19m71 19-27-19"/>
+    <circle cx="128" cy="78" r="15" fill="#6ee0ca"/>
+    <circle cx="79" cy="169" r="15" fill="#6ee0ca"/>
+    <circle cx="177" cy="169" r="15" fill="#6ee0ca"/>
+    <path fill="#ffb33f" fill-rule="evenodd" d="M128 100a33 33 0 1 0 0 66 33 33 0 1 0 0-66m0 23.7c-10.23-12.09-26.04-.93-15.81 11.16L128 148.81l15.81-13.95c10.23-12.09-5.58-23.25-15.81-11.16"/>
+  </g>
+  <g transform="translate(807 401)">
+    <path stroke="#6ee0ca" stroke-width="3" d="M-20 1 0-17 20 1m-35-3v17h30V-2M0 15V0m-8 5 8 5 8-5"/>
+    <circle r="3" fill="#ffb33f"/>
+    <circle cx="-8" cy="5" r="3" fill="#ffb33f"/>
+    <circle cx="8" cy="5" r="3" fill="#ffb33f"/>
+  </g>
+  <text x="153" y="456" fill="#effbf9" font-size="23" font-weight="660" text-anchor="middle">Coordinator</text>
+  <text x="153" y="485" fill="#a3bfca" font-size="17.5" font-weight="500" text-anchor="middle">or LSH Logic in Node-RED</text>
+  <text x="807" y="456" fill="#effbf9" font-size="23" font-weight="660" text-anchor="middle">Home Assistant</text>
+  <text x="807" y="485" fill="#a3bfca" font-size="18" font-weight="500" text-anchor="middle">via Homie Discovery</text>
+</svg>

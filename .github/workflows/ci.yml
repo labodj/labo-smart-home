@@ -51,7 +51,7 @@ jobs:
              git diff --no-renames --quiet "$range" -- . \
                ':(exclude)CITATION.cff' ':(exclude,glob)*.md' \
                ':(exclude,glob)docs/**/*.md' ':(exclude,glob)examples/**/*.md' ':(exclude,glob).github/releases/*.md' \
-               ':(exclude,glob)assets/**/*.webp' ':(exclude,glob)images/**/*.webp' ':(exclude).markdownlint-cli2.yaml' &&
+               ':(exclude,glob)assets/**/*.webp' ':(exclude,glob)assets/**/*.svg' ':(exclude,glob)images/**/*.webp' ':(exclude).markdownlint-cli2.yaml' &&
              changed=$(git diff --no-renames --name-only "$range" -- .) && [[ -n "$changed" ]]; then
             docs=true
           fi

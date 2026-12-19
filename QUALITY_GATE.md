@@ -44,11 +44,15 @@ publishing stay local to each package. Each repository also works independently.
 
 ## Images
 
-Use `assets/lsh.webp` on light backgrounds and `assets/lsh-dark.webp` on dark ones. Both
-marks are square and transparent. Leave space around the open base of the house. Use the
-project name in text alongside the mark so readers can search and copy it.
+Use `assets/lsh.svg` for the project logo. Each component has its own mark. The SVG
+switches palettes with the theme. Keep the background transparent and the project name
+in text. Check the mark at 96 px on light and dark backgrounds.
 
-Use WebP for local images. Save photos without metadata, including camera, location and
+Keep logos and diagrams in self-contained SVG files with a `viewBox`. Strip editor
+metadata and comments. Keep the older image URLs used by published packages and release
+guides available.
+
+Use WebP for photos and screenshots. Remove metadata, including camera, location and
 document identifiers. Check the picture itself for personal details as well. Git keeps
 earlier versions even after a file is replaced.
 
@@ -156,6 +160,12 @@ beside this repository. A local launcher can share a version number with the las
 release. Use the [matching schema](./schemas/lsh_stack.schema.json).
 
 ## Release preflight
+
+Write the release notes in `.github/releases/vX.Y.Z.md` before tagging. Explain what
+changed and who needs to act. For a breaking change, include the upgrade steps and a
+check the reader can run. Link to the relevant upgrade guide from follow-up patches.
+GitHub adds the comparison link. Keep any later corrections in the repository and on the
+release page, leaving the published tag in place.
 
 Push the version commit to `main` and wait for its CI run. In a clean checkout run
 `bash scripts/check_release.sh` and create the new tag at the printed commit only after
