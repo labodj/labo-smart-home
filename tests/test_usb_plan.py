@@ -72,7 +72,7 @@ host = "localhost"
     output = root / "generated"
     write_output_tree(output, config, stack)
     ini = configparser.ConfigParser(interpolation=None)
-    ini.read(output / "platformio-bridge.ini")
+    ini.read(root / "bridge/generated/platformio-bridge.ini")
     assert "env:bridge_usb_only" in ini
     assert "custom_lsh_stack_ota_devices" not in ini["env:bridge_usb_only"]
     assert cli.main(["explain", "panel"]) == 0

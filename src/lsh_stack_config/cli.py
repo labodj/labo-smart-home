@@ -6,12 +6,14 @@ import argparse
 import io
 import os
 import sys
+from contextlib import redirect_stdout
 from pathlib import Path
 from typing import TYPE_CHECKING, NoReturn
 
 from . import __version__, bridge_commands, standalone
 from .build_info import record_setup
 from .cli_runtime import (
+    platformio_invocation,
     required_platformio_invocation,
     run_or_print,
     setup_platformio,
@@ -19,6 +21,7 @@ from .cli_runtime import (
 from .commands import device_arguments, stack_command
 from .composer import compose_stack, unmapped_clicks
 from .core_export import (
+    CoreToolError,
     check_core_format,
     core_diagnostics,
     core_file_problems,
@@ -37,7 +40,7 @@ from .deploy import (
 from .development import development_status, switch_dependencies
 from .doctor import doctor_fix, profile_problems, project_warnings
 from .errors import StackConfigError
-from .launcher import lsh_stack_command
+from .launcher import command_arg, lsh_stack_command, starter_command
 from .models import CoreSettings, JsonObject, StackConfig
 from .operations import bridge_operation, bridge_profile_groups, prepare_bridge_files
 from .parser import load_stack_config
@@ -48,13 +51,12 @@ from .paths import (
     nearest_stack_config,
     stack_config_path,
 )
+from .project_inputs import project_snapshot
 from .render import (
     generated_file_problems,
     output_summary,
-    render_core_files,
     render_report,
     stack_json,
-    write_rendered_files,
 )
 from .render_common import (
     bridge_build_env,
@@ -70,6 +72,7 @@ from .render_common import (
 )
 from .scaffold import add_bridge, ensure_project_scaffolds, write_starter
 from .status import (
+    StackStatus,
     check_report,
     firmware_outputs,
     generated_problem_report,
@@ -78,7 +81,7 @@ from .status import (
     render_stack_status,
 )
 from .template_updates import update_templates
-from .wizard import build_now
+from .wizard import build_now, install_generator
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -118,7 +121,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = _project_command(args)
         return handler(args) if result is None else result
     except StackConfigError as exc:
-        sys.stderr.write(f"lsh-stack error: {exc}\n")
+        message = (
+            exc.message(getattr(args, "config", None))
+            if isinstance(exc, CoreToolError)
+            else str(exc)
+        )
+        sys.stderr.write(f"lsh-stack error: {message}\n")
         return 2
     except EOFError:
         sys.stderr.write("Input ended. Run the command again to finish the dialogue.\n")
@@ -141,11 +149,30 @@ def _welcome(parser: argparse.ArgumentParser, *, implicit: bool) -> int:
     if not project and archive.suffix == ".pyz" and archive.is_file():
         project = nearest_stack_config(archive.absolute().parent)
     if project:
-        sys.stdout.write(f"Labo Smart Home | {project.parent}\n")
-        result = main(["status", "--config", str(project)])
-        if result == 0 and build_now():
-            return main(["setup", "--config", str(project)])
-        return result
+        state = _project_state(project)
+        step = next_action(state)
+        sys.stdout.write(render_stack_status(state, verbose=False, step=step))
+        if not step.arguments:
+            return 0
+        inputs = project_snapshot(state.config)
+        try:
+            answer = input("Run this local command? [y/N]: ").strip().lower()
+        except EOFError:
+            return 0
+        if answer not in {"y", "yes"}:
+            return 0
+        # Two projects can both suggest "generate". Bind approval to the
+        # selected targets, their resolved destinations and the files on disk.
+        current = _project_state(project)
+        if (
+            current.config != state.config
+            or next_action(current) != step
+            or current.platformio != state.platformio
+            or project_snapshot(current.config) != inputs
+        ):
+            sys.stdout.write(render_stack_status(current, verbose=False))
+            raise StackConfigError("The selection changed. Review the project before proceeding.")
+        return main(step.arguments)
 
     sys.stdout.write(f"Labo Smart Home | Create a Core project in {Path.cwd()}\n")
     folder = input("Project folder [my-home] or :quit to cancel: ").strip() or "my-home"
@@ -160,9 +187,11 @@ def _project_command(args: argparse.Namespace) -> int | None:
         return None
     source = stack_config_path(args.config)
     args.config = source
+    if args.command in {"status", "doctor"}:
+        return None
     if source.name == "lsh_devices.toml":
         check_core_format(source)
-        if args.command != "dev":
+        if args.command not in {"dev", "templates"}:
             core_tool_candidate(CoreSettings(source))
     if args.command == "bridge" and args.action == "add":
         if any(
@@ -193,6 +222,7 @@ def entrypoint() -> NoReturn:
 def _parser() -> argparse.ArgumentParser:
     formatter = argparse.RawDescriptionHelpFormatter
     launcher = lsh_stack_command()
+    local = starter_command()
     parser = argparse.ArgumentParser(
         prog="lsh-stack",
         allow_abbrev=False,
@@ -202,21 +232,21 @@ def _parser() -> argparse.ArgumentParser:
 Typical flow:
   {launcher} new my-home
   cd my-home
-  {launcher} setup
+  {local}
 
 Need orientation:
-  {launcher} status
-  {launcher} commands
+  {local} status
+  {local} commands
 
 Build controllers (never uploads):
-  {launcher} core build --all
+  {local} core build --all
 
 Optional expansion:
-  {launcher} bridge add --dry-run
+  {local} bridge add --dry-run
 
 After USB provisioning and MQTT setup (no updates):
-  {launcher} bridge verify panel
-  {launcher} ota --all --dry-run
+  {local} bridge verify panel
+  {local} ota --all --dry-run
 """,
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -254,6 +284,11 @@ Example projects without questions:
 """,
     )
     new.add_argument("path", metavar="PROJECT_DIR", type=Path, help="directory to create")
+    new.add_argument(
+        "--annotated",
+        action="store_true",
+        help="include commented options and defaults in the editable files",
+    )
     mode = new.add_mutually_exclusive_group()
     mode.add_argument(
         "--core",
@@ -490,25 +525,78 @@ def _add_config_option(parser: argparse.ArgumentParser) -> None:
 
 def _new(args: argparse.Namespace) -> int:
     path = absolute_path(args.path)
-    write_starter(path, mode=args.mode)
-    if args.mode is None and build_now():
-        config = path / "lsh_stack.toml"
-        if not config.is_file():
-            config = path / "lsh_devices.toml"
+    config = write_starter(path, mode=args.mode, annotated=args.annotated)
+    built = False
+    try:
+        build = args.mode is None and build_now()
+        result = _prepare_new(config, guided=args.mode is None, build=build)
+        built = build and result == 0
+        standalone.initial_wiring(config)
+        return result
+    finally:
+        if built:
+            sys.stdout.write(
+                "After a separate USB upload, try the local button and relay first. "
+                "Set up MQTT only after the local test.\n"
+                if config.path != config.core.devices
+                else "After a separate USB upload, try the local button and relay.\n"
+            )
+        else:
+            sys.stdout.write(
+                "Resume from the saved project. Setup builds locally without uploading.\n"
+            )
+        if not (path / "lsh-stack.pyz").is_file():
+            sys.stdout.write(
+                "For a portable launcher, copy lsh-stack.pyz from a release or build it "
+                "with scripts/build_launcher.py in the source checkout.\n"
+            )
+        sys.stdout.write(f"cd {command_arg(path)}\n{starter_command()}\n")
+
+
+def _prepare_new(config: StackConfig, *, guided: bool, build: bool) -> int:
+    path = config.path.parent
+    if build:
         # Generated commands must survive removal of the downloaded archive.
         if Path(sys.argv[0]).suffix == ".pyz" and (path / "lsh-stack.pyz").is_file():
             return run_or_print(
-                [sys.executable, str(path / "lsh-stack.pyz"), "setup", "--config", str(config)],
+                [
+                    sys.executable,
+                    str(path / "lsh-stack.pyz"),
+                    "setup",
+                    "--config",
+                    str(config.path),
+                ],
                 dry_run=False,
             )
-        return main(["setup", "--config", str(config)])
+        return main(["setup", "--config", str(config.path)])
+    if core_tool_candidate(config.core, config.platformio.core_project)[0] is None:
+        pio = platformio_invocation() if guided else None
+        if not pio or not install_generator():
+            pending = "Core headers and ID lock"
+            if config.path != config.core.devices:
+                pending += ", Bridge profiles and stack exports"
+            sys.stdout.write(
+                f"Saved the configuration and Core profiles. Still to prepare: {pending}.\n"
+                "Setup can install the Core generator with PlatformIO. Firmware build deferred.\n"
+            )
+            return 0
+        if result := standalone.prepare_generator(config, pio):
+            return result
+    # Keep successful creation concise. Explicit commands retain their full reports.
+    output = io.StringIO()
+    with redirect_stdout(output):
+        for command in (["generate"], ["check", "--generated"]):
+            if result := main([*command, "--config", str(config.path)]):
+                break
+    if result:
+        sys.stdout.write(output.getvalue())
+        return result
+    sys.stdout.write("Project files prepared and checked. Firmware build deferred.\n")
     return 0
 
 
 def _templates(args: argparse.Namespace) -> int:
     config = load_stack_config(args.config)
-    if args.action == "apply":
-        core_tool_candidate(config.core, config.platformio.core_project)
     return update_templates(config, action=args.action)
 
 
@@ -559,16 +647,8 @@ def _core(args: argparse.Namespace) -> int:
     if args.port:
         command.extend(["--upload-port", args.port])
     if not args.dry_run:
-        _prepare_controller(config, available)
-    return run_or_print(command, dry_run=args.dry_run)
-
-
-def _prepare_controller(config: StackConfig, available: list[str]) -> None:
-    if config.core.devices == config.path:
         standalone.write_profiles(config, available)
-    else:
-        directory = _output_dir(config.path)
-        write_rendered_files(directory, render_core_files(directory, config, available))
+    return run_or_print(command, dry_run=args.dry_run)
 
 
 def _bridge(args: argparse.Namespace) -> int:
@@ -624,7 +704,16 @@ def _dev(args: argparse.Namespace) -> int:
     root = absolute_path(args.repositories_root or config.path.parent.parent)
     switch_dependencies(config, root, local=args.mode == "local", targets=targets)
     if args.no_build:
-        sys.stdout.write(f"Build when ready with {stack_command('setup', config)}.\n")
+        if config.path == config.core.devices or set(targets) == {"core"}:
+            command = stack_command("core", config, "build", "--all")
+            sys.stdout.write("For one controller, replace --all with its key.\n")
+        elif not core:
+            command = stack_command("bridge", config, "build")
+        else:
+            command = stack_command("setup", config)
+        sys.stdout.write(
+            f"The next build uses this selection. Existing binaries are unchanged.\n{command}\n"
+        )
         return 0
     if config.path == config.core.devices:
         return main(["setup", "--config", str(config.path)])
@@ -654,7 +743,7 @@ def _setup(args: argparse.Namespace, *, bridge_only: bool = False) -> int:
     sys.stdout.write("[3/4] Validating configuration and generating files\n")
     _, stack = _compose(config)
     written = prepare_bridge_files(config, stack, include_core=not bridge_only)
-    _print_setup_report(config, stack, output_dir, written, scaffolded)
+    _print_setup_report(config, stack, written, scaffolded)
 
     scope = "Bridge firmware" if bridge_only else "controllers and assigned Bridge firmware"
     sys.stdout.write(f"[4/4] Building {scope}\n")
@@ -667,7 +756,7 @@ def _setup(args: argparse.Namespace, *, bridge_only: bool = False) -> int:
         return build_result
 
     if not bridge_only:
-        record_setup(config.path.parent, platformio, list(firmware_outputs(config, stack).values()))
+        record_setup(config, platformio, list(firmware_outputs(config, stack).values()))
     sys.stdout.write("setup complete\n")
     _print_setup_next_steps(config, stack, output_dir, bridge_only=bridge_only)
     return 0
@@ -676,7 +765,6 @@ def _setup(args: argparse.Namespace, *, bridge_only: bool = False) -> int:
 def _print_setup_report(
     config: StackConfig,
     stack: JsonObject,
-    output_dir: Path,
     written: dict[Path, str],
     scaffolded: list[Path],
 ) -> None:
@@ -684,7 +772,7 @@ def _print_setup_report(
     sys.stdout.write(render_report(config, stack))
     sys.stdout.write(output_summary(written))
 
-    warnings = project_warnings(config, output_dir)
+    warnings = project_warnings(config)
     if warnings:
         sys.stdout.write("warnings:\n")
         for warning in warnings:
@@ -729,9 +817,15 @@ def _check(args: argparse.Namespace) -> int:
     problems = None
     if args.generated:
         problems = generated_file_problems(_output_dir(config.path), config, stack)
+        problems.extend(profile_problems(config))
         if managed_core(config):
             problems.extend(core_file_problems(config))
     sys.stdout.write(check_report(problems))
+    if args.generated:
+        sys.stdout.write(
+            "Checked starter board and pin values where used. "
+            "The Bridge build checks GPIO capabilities. Verify the wiring separately.\n"
+        )
     return 0
 
 
@@ -751,7 +845,7 @@ def _commands(args: argparse.Namespace) -> int:
     show("bridge", "list")
     sys.stdout.write("Build locally\n")
     show("setup")
-    if state.validation != "valid":
+    if not state.valid:
         sys.stdout.write(render_stack_status(state))
         return 0
     show("core", "build", "--all")
@@ -778,46 +872,50 @@ def _commands(args: argparse.Namespace) -> int:
     return 0
 
 
+def _project_state(path: Path) -> StackStatus:
+    if path.name == "lsh_devices.toml":
+        check_core_format(path)
+        config = standalone.core_project(path)
+    else:
+        config = load_stack_config(path)
+    return inspect_stack_status(config, _output_dir(path))
+
+
 def _status(args: argparse.Namespace) -> int:
-    config_path = args.config
-    config = load_stack_config(config_path)
-    status = inspect_stack_status(config, _output_dir(config_path))
-    sys.stdout.write(render_stack_status(status, verbose=args.verbose))
+    state = _project_state(args.config)
+    sys.stdout.write(render_stack_status(state, verbose=args.verbose))
     return 0
 
 
 def _doctor(args: argparse.Namespace) -> int:
-    config_path = args.config
-    sys.stdout.write("LSH stack doctor\n")
+    sys.stdout.write("LSH project doctor\n")
     try:
-        config, stack = _compose(config_path)
+        state = _project_state(args.config)
     except StackConfigError as exc:
         sys.stdout.write(f"problem: {exc}\n")
-        sys.stdout.write(f"fix: {doctor_fix(str(exc), config_path)}\n")
+        sys.stdout.write(f"fix: {doctor_fix(str(exc), args.config)}\n")
         return 1
-
-    state = inspect_stack_status(config, _output_dir(config_path), stack=stack)
-    if state.validation.startswith("invalid"):
-        sys.stdout.write(f"problem: {state.validation}\n")
-        return 1
-    if state.dependency_problem and not state.custom_overrides:
-        sys.stdout.write(f"problem: {state.dependency_problem}. {next_action(state)}\n")
+    step = next_action(state)
+    if not state.valid or (state.dependency_problem and not state.custom_overrides):
+        problem = state.problem or state.dependency_problem or state.core_tool
+        sys.stdout.write(f"problem: {problem}\nfix: {step.message}\n")
         return 1
     for note in state.unmapped:
         sys.stdout.write(f"Warning: {note}\n")
     if state.generated_problems:
         sys.stdout.write(generated_problem_report(state))
-        sys.stdout.write(f"fix: {next_action(state)}, then `{stack_command('doctor', config)}`.\n")
+        sys.stdout.write(f"fix: {step.message}\n")
         return 1
     findings = False
-    if state.core_tool_ready and managed_core(config):
-        report, findings = core_diagnostics(project_core(config))
+    if managed_core(state.config):
+        report, findings = core_diagnostics(project_core(state.config))
         sys.stdout.write(report)
     if state.warnings:
         sys.stdout.write("warnings:\n")
         sys.stdout.writelines(f"- {warning}\n" for warning in state.warnings)
     elif not findings and not state.unmapped:
         sys.stdout.write("No stack configuration problems found.\n")
+    sys.stdout.write(f"next action:\n- {step.message}\n")
     return int(args.strict and (findings or bool(state.warnings) or bool(state.unmapped)))
 
 
@@ -949,6 +1047,12 @@ def _print_setup_next_steps(
     sys.stdout.write(f"Command reference: {stack_command('commands', config)}\n")
     # A successful build is stronger evidence than the timestamp on a cached image.
     guide = display_path(output_dir / "README.generated.md")
+    if not bridge_only:
+        key = core_build_keys(stack)[0]
+        sys.stdout.write(
+            f"Review the wiring: {stack_command('explain', config, *device_arguments(key))}\n"
+            "After a separate USB upload, test the local action before setting up MQTT.\n"
+        )
     sys.stdout.write(f"Next: follow {guide} to check one device at a time.\n")
 
 

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from .commands import device_arguments, stack_command
-from .launcher import command_arg
 from .models import JsonObject, StackConfig
 from .paths import path_from
+from .platformio_utils import build_directory
 from .render_common import (
     bridge_build_env,
     bridge_devices,
@@ -22,8 +23,8 @@ from .render_common import (
 def render_generated_readme(config: StackConfig, stack: JsonObject, output_dir: Path) -> str:
     """Keep live commands discoverable without copying the entire CLI reference."""
     root = config.path.parent
-    core = config.platformio.core_project or config.core.devices.parent
-    bridge = config.platformio.bridge_project or root / "bridge"
+    core = build_directory(config.platformio.core_project or config.core.devices.parent)
+    bridge = build_directory(config.platformio.bridge_project or root / "bridge")
     profile = default_core_profile(config.platformio.core_profiles)
 
     def command(action: str, *args: str) -> str:
@@ -35,8 +36,8 @@ def render_generated_readme(config: StackConfig, stack: JsonObject, output_dir: 
         f"Edit local actions in `{path_from(root, config.core.devices)}` and network settings in "
         f"`{config.path.name}`. Keep the ID lock. The launcher regenerates this guide.",
         "",
-        "From the project directory, use your copy of the launcher. "
-        "Replace `python` with `py` or `python3` if needed.",
+        "From the project directory, use the Python command in [the project README]"
+        "(../README.md). The examples below use `python3`.",
         "",
         "```bash",
         command("status"),
@@ -46,13 +47,14 @@ def render_generated_readme(config: StackConfig, stack: JsonObject, output_dir: 
         "",
         "## Check local operation first",
         "",
-        "Setup builds without uploading. Select the matching environment in PlatformIO. "
-        "After a separate USB upload, test one local button and its assigned relay.",
+        "Build locally with `setup`. Use the matching `explain` command below to check "
+        "the current button, input pin, action, relay and output pin. After a separate "
+        "USB upload to that controller, test the local action before setting up MQTT.",
         "",
     ]
     for key in core_build_keys(stack):
         env = core_build_env(config, key, profile)
-        path = core / ".pio/build" / env / "firmware.hex"
+        path = core / env / "firmware.hex"
         explain = command("explain", *device_arguments(key))
         lines.append(f"- **{key}** · `{path_from(root, path)}` · `{explain}`")
     lines += [
@@ -65,7 +67,7 @@ def render_generated_readme(config: StackConfig, stack: JsonObject, output_dir: 
     ]
     for key in bridge_devices(stack):
         env = bridge_build_env(config, bridge_profiles_for_device(config, key)[0])
-        path = bridge / ".pio/build" / env / "firmware.bin"
+        path = bridge / env / "firmware.bin"
         lines.append(
             f"- **{key}** · Device ID `{mqtt_device_name(stack, key)}` · `{path_from(root, path)}`"
         )
@@ -107,7 +109,7 @@ def render_generated_readme(config: StackConfig, stack: JsonObject, output_dir: 
         ]
         lines.extend(f"- `{prefix}.{actor}.state`" for actor in actors)
 
-    stack_file = command_arg(path_from(root, output_dir / "lsh-stack-config.json"))
+    stack_file = shlex.quote(path_from(root, output_dir / "lsh-stack-config.json"))
     coordinator = f"npx labo-smart-home-coordinator --stack {stack_file}"
     lines += [
         "",

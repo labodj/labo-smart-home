@@ -6,15 +6,15 @@ repositories, identify the public contract that actually changed first.
 
 ## Where a change belongs
 
-| Change                                                            | Edit here                        | How to check it                                                                                                    |
-| ----------------------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| A button, pin, group or scene                                     | Your Core's `lsh_devices.toml`   | Build that controller. Keep its ID lock.                                                                           |
-| Local behavior, topology, IDs, generated headers                  | `lsh-core`                       | Build [one button](https://github.com/labodj/lsh-core/tree/main/examples/one-button) and run the generator tests.  |
-| ESP32, UART, MQTT or Homie                                        | `lsh-bridge`                     | Build the standalone example and test the native codecs.                                                           |
-| Wire contract, reference reader or golden payloads                | `lsh-protocol`                   | Check its vectors first. Refresh affected snapshots with `tools/update_lsh_protocol.py` in each consumer.          |
-| Project creation, deployment, network choices or generated guides | This repository                  | [Test the launcher](./QUALITY_GATE.md#starter-firmware-check).                                                     |
-| Distributed actions                                               | `labo-smart-home-coordinator`    | Run the service tests and offline demo. Keep the Node-RED editor and flow adapter in `node-red-contrib-lsh-logic`. |
-| Discovery for generic Homie devices                               | `homie-home-assistant-discovery` | Test the standalone package. Keep Node-RED details in its wrapper.                                                 |
+| Change                                                            | Edit here                        | How to check it                                                                                                                                          |
+| ----------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A button, pin, group or scene                                     | Your Core's `lsh_devices.toml`   | Build that controller. Keep its ID lock.                                                                                                                 |
+| Local behavior, topology, IDs, generated headers                  | `lsh-core`                       | Build [one button](https://github.com/labodj/lsh-core/tree/main/examples/one-button) and run the generator tests.                                        |
+| ESP32, UART, MQTT or Homie                                        | `lsh-bridge`                     | Build the standalone example and test the native codecs.                                                                                                 |
+| Wire contract, reference reader or golden payloads                | `lsh-protocol`                   | [Import the same protocol revision](https://github.com/labodj/lsh-protocol#consumer-integration) and regenerate each consumer's files from its own copy. |
+| Project creation, deployment, network choices or generated guides | This repository                  | [Test the launcher](./QUALITY_GATE.md#starter-firmware-check).                                                                                           |
+| Distributed actions                                               | `labo-smart-home-coordinator`    | Run the service tests and offline demo. Keep the Node-RED editor and flow adapter in `node-red-contrib-lsh-logic`.                                       |
+| Discovery for generic Homie devices                               | `homie-home-assistant-discovery` | Test the standalone package. Keep Node-RED details in its wrapper.                                                                                       |
 
 Use the [repository map](./DOCS.md#public-repositories) for links. The protocol
 publishes a specification and test vectors so a third-party implementation can work
@@ -66,8 +66,10 @@ following deployment steps.
    [stack JSON v3](./STACK_CONFIG.md#generated-files).
 4. `render_output_tree` in `render.py` pairs output paths with their contents. The
    PlatformIO, Node-RED and guide renderers consume the same settings.
-5. Generation writes changed files under `generated/`. Read-only checks use the same
-   output tree to find missing or outdated files.
+5. Generation writes the deployment and broker tools under the stack's `generated/`. The
+   [firmware profiles and IDE scripts](./STACK_CONFIG.md#generated-files) live under
+   each PlatformIO project's own `generated/`. Read-only checks use the same inventory
+   to find missing or outdated files.
 
 Keep that direction one-way. Parsing should not render files, rendering should not parse
 TOML, and deployment command building should not know how controller topology is
@@ -104,8 +106,9 @@ user-visible contracts are exercised by `tests/test_usability.py`,
 
 ## Explicit Behavior Rules
 
-- Generated files are disposable outputs. The source of truth is TOML plus the
-  controller contract exported by `lsh-core`.
+- Regenerate shared outputs from TOML and the controller contract exported by
+  `lsh-core`. Keep each project's local INI files. The Bridge reads board and UART pins
+  from `[hardware]` at build time.
 - Generated commands must show the config files they consume. Bridge OTA commands pass
   `--config generated/bridge-ota.json` explicitly.
 - Bridge firmware OTA is MQTT/Homie only. Do not add `espota` paths for bridge firmware.

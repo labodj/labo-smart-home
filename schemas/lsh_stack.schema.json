@@ -37,21 +37,6 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "board": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
-          "description": "PlatformIO board ID for the ESP32. Omit to inherit a custom profile."
-        },
-        "rx_pin": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 127
-        },
-        "tx_pin": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 127
-        },
         "selected_devices": {
           "description": "Core keys with a Bridge. Omit to connect all selected controllers.",
           "type": "array",
@@ -110,26 +95,9 @@
           "$ref": "#/$defs/duration"
         },
         "bootstrap_request_interval": {
-          "description": "Bridge only. 1 to 2147483647 ms.",
+          "description": "Wait after a complete request during bootstrap and recovery, in 1..2147483647 ms.",
           "$ref": "#/$defs/duration"
         }
-      },
-      "dependentRequired": {
-        "rx_pin": ["tx_pin"],
-        "tx_pin": ["rx_pin"]
-      },
-      "if": {
-        "required": ["board"],
-        "properties": {
-          "board": {
-            "not": {
-              "const": "esp32dev"
-            }
-          }
-        }
-      },
-      "then": {
-        "required": ["rx_pin", "tx_pin"]
       }
     },
     "mqtt": {

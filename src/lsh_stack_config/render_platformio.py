@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from .deploy import BridgeOtaArtifacts, bridge_ota_template, bridge_usb_port
+from .build_contract import check_build_flags
+from .deploy import bridge_usb_port, render_bridge_ota_config
 from .models import BridgeProfileSettings, JsonObject, StackConfig
+from .ota_batch import ota_revision
 from .paths import expand_home
 from .platformio_utils import (
     inherited_extra_scripts,
@@ -33,7 +35,7 @@ def render_core_profiles(
     config: StackConfig,
     devices: list[str],
     ini_path: Path,
-    targets_script_path: Path | None = None,
+    targets_script_path: Path,
 ) -> str:
     """Use the same controller environments with or without a Bridge."""
     profiles = config.platformio.core_profiles
@@ -56,21 +58,19 @@ def render_core_profiles(
         f"custom_lsh_config = {config_path}",
     ]
     # A batch task uses the whole profile. Store its list once, even for a
-    # large installation. Standalone projects have no batch script.
-    if targets_script_path is not None:
-        for index, profile in enumerate(profiles):
-            envs = " ".join(core_build_env(config, name, profile) for name in devices)
-            lines.append(f"envs_{index} = {envs}")
+    # large installation, whether or not a Bridge is configured.
+    for index, profile in enumerate(profiles):
+        envs = " ".join(core_build_env(config, name, profile) for name in devices)
+        lines.append(f"envs_{index} = {envs}")
     lines.append("")
     core_ini = read_platformio_config(core_project)
     for device in devices:
         for index, profile in enumerate(profiles):
             env_name = core_build_env(config, device, profile)
-            script_entries = [f"pre:{_core_static_config_script_path(config, env_name)}"]
-            if targets_script_path is not None:
-                script_entries.append(
-                    "post:" + path_for_platformio(targets_script_path, core_project)
-                )
+            script_entries = [
+                f"pre:{_core_static_config_script_path(config, env_name)}",
+                "post:" + path_for_platformio(targets_script_path, core_project),
+            ]
             extra_scripts = _extra_script_lines(
                 inherited_extra_scripts(core_ini, profile.base_env),
                 script_entries,
@@ -82,11 +82,10 @@ def render_core_profiles(
                     *extra_scripts,
                     "custom_lsh_config = ${lsh_stack_core.custom_lsh_config}",
                     f"custom_lsh_device = {device}",
+                    f"custom_lsh_stack_core_envs = ${{lsh_stack_core.envs_{index}}}",
+                    "",
                 ]
             )
-            if targets_script_path is not None:
-                lines.append(f"custom_lsh_stack_core_envs = ${{lsh_stack_core.envs_{index}}}")
-            lines.append("")
 
     return "\n".join(lines)
 
@@ -100,6 +99,13 @@ def _core_static_config_script_path(config: StackConfig, env_name: str) -> str:
         script = config.core.tool.parent / "platformio_lsh_static_config.py"
         return path_for_platformio(script, config.platformio.core_project)
 
+    # A portable project resolves its selected release or linked checkout per
+    # environment. A temporary generator override must not leak into its INI.
+    if config.platformio.core_project is not None:
+        bootstrap = config.platformio.core_project / "scripts" / "lsh_core_bootstrap.py"
+        if bootstrap.is_file():
+            return path_for_platformio(bootstrap, config.platformio.core_project)
+
     env_tool = os.environ.get("LSH_CORE_TOOL")
     if env_tool:
         script = (
@@ -107,11 +113,6 @@ def _core_static_config_script_path(config: StackConfig, env_name: str) -> str:
             / "platformio_lsh_static_config.py"
         )
         return path_for_platformio(script, config.platformio.core_project)
-
-    if config.platformio.core_project is not None:
-        bootstrap = config.platformio.core_project / "scripts" / "lsh_core_bootstrap.py"
-        if bootstrap.is_file():
-            return path_for_platformio(bootstrap, config.platformio.core_project)
 
     return f".pio/libdeps/{env_name}/lsh-core/tools/platformio_lsh_static_config.py"
 
@@ -121,7 +122,7 @@ def render_platformio_bridge_ini(
     stack: JsonObject,
     ini_path: Path,
     target_script_path: Path | None,
-    bridge_ota: BridgeOtaArtifacts | None = None,
+    output_dir: Path,
 ) -> str:
     """Render one wide bridge firmware per profile plus OTA targets per device."""
     bridge_device_names = list(bridge_devices(stack))
@@ -156,55 +157,73 @@ def render_platformio_bridge_ini(
         lines.extend(
             _render_bridge_profile_env(
                 config=config,
-                devices=[
-                    (d if d == mqtt_device_name(stack, d) else f"{d}={mqtt_device_name(stack, d)}")
+                stack=stack,
+                devices={
+                    d: mqtt_device_name(stack, d)
                     for d in bridge_device_names
                     if profile in bridge_profiles_for_device(config, d)
-                ],
+                },
                 flag_section=flag_section,
                 profile=profile,
                 target_script=target_script,
                 inherited_scripts=inherited_extra_scripts(bridge_ini, profile.base_env),
-                bridge_ota=bridge_ota,
+                output_dir=output_dir,
             )
         )
 
     lines.extend(_render_bridge_usb_upload_envs(config, bridge_device_names, profiles))
-    return "\n".join(lines)
+    content = "\n".join(lines)
+    check_build_flags(ini_path, content, bridge=flags)
+    return content
 
 
 def _render_bridge_profile_env(  # noqa: PLR0913
     *,
     config: StackConfig,
-    devices: list[str],
+    devices: dict[str, str],
+    stack: JsonObject,
     flag_section: str,
     profile: BridgeProfileSettings,
     target_script: str | None,
     inherited_scripts: tuple[str, list[str]],
-    bridge_ota: BridgeOtaArtifacts | None,
+    output_dir: Path,
 ) -> list[str]:
     build_env = bridge_build_env(config, profile)
     lines = [
         f"[env:{build_env}]",
         f"extends = {profile.base_env}",
-        *([f"board = {config.bridge.board}"] if config.bridge.board else []),
         "build_flags =",
         f"    ${{{profile.base_env}.build_flags}}",
         f"    ${{{flag_section}.build_flags}}",
         f"custom_lsh_stack_profile = {profile.name}",
     ]
 
-    if profile.ota:
-        ota_template = bridge_ota_template(config, bridge_ota)
-        if ota_template is not None and target_script is not None:
-            lines.extend(
-                [
-                    *_extra_script_lines(inherited_scripts, [f"post:{target_script}"]),
-                    f"custom_lsh_stack_ota_template = {ota_template}",
-                    "custom_lsh_stack_ota_devices =",
-                    *[f"    {device}" for device in devices],
-                ]
+    if devices and profile.ota and target_script is not None:
+        project = config.platformio.bridge_project
+        revision = ""
+        if config.path.is_file() and config.core.devices.is_file():
+            revision = ota_revision(
+                config.path,
+                config.core.devices,
+                render_bridge_ota_config(config),
+                stack,
+                profile=profile.name,
+                targets=devices,
             )
+        lines.extend(
+            [
+                *_extra_script_lines(inherited_scripts, [f"post:{target_script}"]),
+                f"custom_lsh_stack_ota_dir = {path_for_platformio(output_dir, project)}",
+                f"custom_lsh_stack_source = {path_for_platformio(config.path, project)}",
+                f"custom_lsh_stack_core = {path_for_platformio(config.core.devices, project)}",
+                f"custom_lsh_stack_ota_revision = {revision}",
+                "custom_lsh_stack_ota_devices =",
+                *[
+                    f"    {key}" if key == name else f"    {key}={name}"
+                    for key, name in devices.items()
+                ],
+            ]
+        )
 
     lines.append("")
     return lines

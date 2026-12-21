@@ -18,14 +18,6 @@ TOPIC_SUFFIXES = {
     "events": "events",
     "bridge": "bridge",
 }
-_BRIDGE_QOS = {
-    "DEVICE_COMMANDS": 2,
-    "SERVICE_COMMANDS": 1,
-    "CONF": 1,
-    "STATE": 1,
-    "EVENTS": 2,
-    "BRIDGE": 1,
-}
 _UINT8_MAX: Final = 255
 _UINT16_MAX: Final = 65535
 MQTT_MAX_TOPIC_BYTES: Final = _UINT16_MAX
@@ -48,6 +40,19 @@ _BRIDGE_BOUNDS = {
     "EMC_MAX_TOPIC_LENGTH": (_DEFAULT_RX_TOPIC_BYTES, _UINT16_MAX),
     "CONFIG_MQTT_COMMAND_QUEUE_CAPACITY": (1, _UINT8_MAX),
     "CONFIG_MQTT_MAX_COMMANDS_PER_LOOP": (1, _UINT8_MAX),
+    "CONFIG_STATE_RECONCILE_INTERVAL_MS": (1, 0x7FFFFFFF),
+    "CONFIG_STATE_REFRESH_TIMEOUT_MS": (1, 0x7FFFFFFF),
+    "CONFIG_SERIAL_REQUEST_TX_RETRY_MS": (1, 0x7FFFFFFF),
+    "CONFIG_MQTT_RETRY_INTERVAL_MS": (1, 0x7FFFFFFF),
+    "CONFIG_TOPOLOGY_SAVE_RETRY_INTERVAL_MS": (1, 0x7FFFFFFF),
+    "CONFIG_TOPOLOGY_REBOOT_GRACE_MS": (1, 0x7FFFFFFF),
+    "CONFIG_STATE_PUBLISH_SETTLE_INTERVAL_MS": (0, 0x7FFFFFFF // 4),
+    "CONFIG_ACTUATOR_COMMAND_SETTLE_INTERVAL_MS": (1, 0x7FFFFFFF),
+    "CONFIG_ACTUATOR_COMMAND_MIN_INTERVAL_MS": (1, 0x7FFFFFFF),
+    "CONFIG_ACTUATOR_COMMAND_MAX_PENDING_MS": (1, 0x7FFFFFFF),
+    "CONFIG_ACTUATOR_COMMAND_MAX_MUTATION_COUNT": (1, _UINT16_MAX),
+    "CONFIG_LSH_BRIDGE_DISABLE_RESET_TRIGGER": (0, 1),
+    "CONFIG_LSH_BRIDGE_IMPL_STORAGE_SIZE": (1, 0xFFFFFFFF),
     "CONFIG_MAX_NAME_LENGTH": (1, _UINT8_MAX),
     "CONFIG_MAX_ACTUATORS": (0, _UINT8_MAX),
     "CONFIG_MAX_BUTTONS": (0, _UINT8_MAX),
@@ -164,25 +169,16 @@ def bridge_flags(
     serial = json_object(json_object(stack["bridge"])["serial"])
     numbers = _controller_flags(json_object(stack["controllers"]), serial)
     mqtt = config.mqtt
-    topics = {
-        "base": mqtt.lsh_base_path.rstrip("/"),
-        "service": mqtt.service_topic,
-        **TOPIC_SUFFIXES,
-    }
-    flags = [string_define("CONFIG_MQTT_TOPIC_" + key.upper(), v) for key, v in topics.items()]
-    flags.extend(f"-DCONFIG_MQTT_QOS_{name}={level}U" for name, level in _BRIDGE_QOS.items())
+    # The firmware owns the fixed topic suffixes and QoS levels.
+    flags = [
+        string_define("CONFIG_MQTT_TOPIC_BASE", mqtt.lsh_base_path.rstrip("/")),
+        string_define("CONFIG_MQTT_TOPIC_SERVICE", mqtt.service_topic),
+    ]
     if serial["codec"] == "msgpack":
         flags.append("-DCONFIG_MSG_PACK_ARDUINO")
     if protocol == "msgpack":
         flags.append("-DCONFIG_MSG_PACK_MQTT")
 
-    if config.bridge.rx_pin is not None:
-        flags.extend(
-            [
-                f"-DCONFIG_ARDCOM_SERIAL_RX_PIN={config.bridge.rx_pin}U",
-                f"-DCONFIG_ARDCOM_SERIAL_TX_PIN={config.bridge.tx_pin}U",
-            ]
-        )
     # Omit unset receiver options so each Bridge keeps its own firmware defaults.
     for define, field in _BRIDGE_FIELDS.items():
         value = getattr(config.bridge, field)
@@ -227,6 +223,14 @@ def check_capacity(numbers: dict[str, int], base: str, inbound: list[str]) -> No
         low, high = _BRIDGE_BOUNDS[name]
         if not low <= value <= high:
             raise StackConfigError(f"{name} must be an unsigned integer in {low}..{high}.")
+
+    if numbers.get("CONFIG_ACTUATOR_COMMAND_MIN_INTERVAL_MS", 0) >= numbers.get(
+        "CONFIG_ACTUATOR_COMMAND_MAX_PENDING_MS", 1000
+    ):
+        raise StackConfigError(
+            "CONFIG_ACTUATOR_COMMAND_MIN_INTERVAL_MS must be below "
+            "CONFIG_ACTUATOR_COMMAND_MAX_PENDING_MS."
+        )
 
     # mqtt.hpp reserves three bytes in the base and two more per suffix.
     longest = max(map(len, TOPIC_SUFFIXES.values()))

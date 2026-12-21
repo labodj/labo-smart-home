@@ -7,16 +7,27 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable
+from dataclasses import dataclass, field
 
 from .cli_runtime import platformio_invocation
 from .controller_contract import HOMIE_DEVICE_ID
 from .errors import StackConfigError
 from .parser import BOARD_ID, MAX_SERIAL_PIN, valid_broker_host
 from .render_common import slug
-from .scaffold_templates import DEVICES_HEADER, stack_template
+from .scaffold_templates import DEVICES_HEADER, BridgeHardware, stack_template
 
 MAX_PORT = 65535
 _SEARCH_LIMIT = 10
+
+
+@dataclass(frozen=True)
+class Starter:
+    """Keep the one-time setup choices separate from the installed project."""
+
+    devices: str
+    stack: str | None
+    hardware: BridgeHardware = field(default_factory=BridgeHardware)
+    annotated: bool = False
 
 
 def _search_boards(query: str) -> None:
@@ -59,9 +70,11 @@ def _search_boards(query: str) -> None:
         )
 
 
-def _board(ask: Callable[[str], str]) -> tuple[str, int, int]:
+def _board(ask: Callable[[str], str]) -> BridgeHardware:
+    default = BridgeHardware()
     while True:
-        board = ask("Bridge board ID [esp32dev] or ? to search (e.g. ?c3): ").strip() or "esp32dev"
+        board = ask(f"Bridge board ID [{default.board}] or ? to search (e.g. ?s3): ").strip()
+        board = board or default.board
         if board.startswith("?"):
             _search_boards(board[1:].strip())
         elif BOARD_ID.fullmatch(board):
@@ -69,7 +82,7 @@ def _board(ask: Callable[[str], str]) -> tuple[str, int, int]:
         else:
             sys.stdout.write("Enter the PlatformIO board ID, for example esp32dev.\n")
 
-    example = "16,17" if board == "esp32dev" else ""
+    example = f"{default.rx},{default.tx}" if board in {default.board, "esp32dev"} else ""
     prompt = "Pins wired on the Bridge in RX,TX order" + (f" [{example}]" if example else "")
     while True:
         answer = ask(prompt + ": ").strip() or example
@@ -78,12 +91,12 @@ def _board(ask: Callable[[str], str]) -> tuple[str, int, int]:
             rx, tx = map(int, match.groups())
             if rx != tx and max(rx, tx) <= MAX_SERIAL_PIN:
                 sys.stdout.write(f"Bridge {board} | RX {rx}, TX {tx}. Check the board pinout.\n")
-                return board, rx, tx
+                return BridgeHardware(board, rx, tx)
         sys.stdout.write("Enter two distinct pin numbers separated by a comma. Check the wiring.\n")
 
 
 def _network(ask: Callable[[str], str], selected: list[str]) -> str:
-    stack = stack_template(selected, hardware=_board(ask))
+    stack = stack_template(selected)
     question = "MQTT broker host/IP for verification and OTA (Enter to skip): "
     host = ask(question).strip()
     while host and not valid_broker_host(host):
@@ -120,6 +133,14 @@ def _yes(ask: Callable[[str], str], question: str, *, default: bool = False) -> 
         if answer in ("", "yes", "y", "no", "n"):
             return default if not answer else answer.startswith("y")
         sys.stdout.write("Enter y or n.\n")
+
+
+def install_generator() -> bool:
+    """Keep downloads optional when the firmware build is deferred."""
+    try:
+        return _yes(input, "Install the Core generator with PlatformIO and prepare files now?")
+    except EOFError:
+        return False
 
 
 def build_now() -> bool:
@@ -262,7 +283,7 @@ def _bridge_selection(ask: Callable[[str], str], names: list[str]) -> list[str]:
         sys.stdout.write(f"Choose from {', '.join(names)}. Enter y for all or n for none.\n")
 
 
-def _collect(ask: Callable[[str], str]) -> tuple[str | None, str]:
+def _collect(ask: Callable[[str], str], *, annotated: bool) -> Starter:
     if not _yes(ask, "[1/6] Controller | use a Controllino Maxi?", default=True):
         raise StackConfigError(
             "The wizard supports Controllino Maxi. For Arduino Mega 2560, Uno or Nano, "
@@ -288,17 +309,20 @@ def _collect(ask: Callable[[str], str]) -> tuple[str | None, str]:
         for button, (pin, relay) in buttons[name].items():
             sys.stdout.write(f"  {button} ({pin}) -> {relay} ({outputs[name][relay]})\n")
     stack = None
+    hardware = BridgeHardware()
     public_names: dict[str, str] = {}
     if selected := _bridge_selection(ask, names):
         public_names = _public_names(ask, names, selected)
+        hardware = _board(ask)
         stack = _network(ask, selected if selected != names else [])
         sys.stdout.write("Provision Wi-Fi and MQTT on each ESP32 separately.\n")
         sys.stdout.write(stack.partition("\n[broker]\n")[2] or "Verification and OTA skipped.\n")
     else:
         sys.stdout.write("Local Core only. You can add a Bridge later.\n")
+    annotated = annotated or _yes(ask, "Include commented options for local development?")
     if not _yes(ask, "Create this installation?", default=True):
         raise StackConfigError("Cancelled before writing files.")
-    return stack, _devices_toml(outputs, buttons, public_names)
+    return Starter(_devices_toml(outputs, buttons, public_names), stack, hardware, annotated)
 
 
 def _devices_toml(
@@ -317,7 +341,7 @@ def _devices_toml(
     return "\n\n".join(lines) + "\n"
 
 
-def guided_config() -> tuple[str | None, str]:
+def guided_config(*, annotated: bool = False) -> Starter:
     """Replay earlier answers on Back so dependent choices are rebuilt consistently."""
     sys.stdout.write(
         "Welcome to Labo Smart Home! Press Enter for the value in brackets.\n"
@@ -350,6 +374,6 @@ def guided_config() -> tuple[str | None, str]:
     while True:
         index = 0
         try:
-            return _collect(ask)
+            return _collect(ask, annotated=annotated)
         except _BackError:
             continue

@@ -10,35 +10,42 @@ from pathlib import Path
 from .build_info import record_setup
 from .cli_runtime import (
     bootstrap_core_project,
-    platformio_invocation,
     run_or_print,
     setup_platformio,
 )
 from .commands import device_arguments, stack_command
 from .core_export import (
     _topology,
-    core_diagnostics,
     core_file_problems,
     core_keys,
     core_tool_candidate,
     core_wiring,
     installed_lsh_core_tools,
+    project_core,
     run_core_tool,
     unbridged_clicks,
 )
 from .deploy import pio_command
-from .doctor import profile_problems, project_warnings
+from .doctor import profile_problems
 from .errors import StackConfigError
 from .models import DEFAULT_CORE_PROFILES, CoreSettings, JsonObject, PlatformioSettings, StackConfig
 from .paths import display_path
-from .platformio_utils import project_core_profiles
-from .render import check_rendered_files, write_if_changed
-from .render_common import bridge_label, core_build_env, default_core_profile
-from .render_platformio import render_core_profiles
-from .status import check_report, core_build_advice, firmware_advice, firmware_report
-from .template_updates import _safe_path, update_templates
-
-OVERLAY = "generated/platformio-core.ini"
+from .platformio_utils import build_directory, project_core_profiles
+from .render import (
+    check_output_paths,
+    check_rendered_files,
+    render_core_files,
+    write_rendered_files,
+)
+from .render_common import (
+    bridge_build_env,
+    bridge_label,
+    bridge_profiles_for_device,
+    core_build_env,
+    default_core_profile,
+)
+from .status import check_report
+from .template_updates import update_templates
 
 
 def core_project(source: Path, *, discover: bool = True) -> StackConfig:
@@ -55,25 +62,15 @@ def core_project(source: Path, *, discover: bool = True) -> StackConfig:
     )
 
 
-def core_overlay(config: StackConfig, names: list[str]) -> str:
-    """Render one default target and explicit release/debug builds per controller."""
-    return render_core_profiles(config, names, config.path.parent / OVERLAY)
-
-
-def write_profiles(config: StackConfig, names: list[str]) -> None:
+def write_profiles(config: StackConfig, names: list[str], *, generate: bool = False) -> None:
     """Refresh the project before a direct PlatformIO operation."""
-    if config.platformio.uses_project_envs:
-        return
-    path = config.path.parent / OVERLAY
-    _safe_path(config.path.parent, path)
-    if action := write_if_changed(path, core_overlay(config, names)):
-        sys.stdout.write(f"- {action} {OVERLAY}\n")
-
-
-def _generate(config: StackConfig, names: list[str]) -> None:
-    # Let the generator finish (including the ID lock) before switching the IDE target.
-    sys.stdout.write(run_core_tool(config.core))
-    write_profiles(config, names)
+    files = render_core_files(config, names)
+    if generate:
+        check_output_paths(config, files)
+        sys.stdout.write(run_core_tool(config.core))
+    changes = write_rendered_files(config, files)
+    for path, action in changes.items():
+        sys.stdout.write(f"- {action} {display_path(path)}\n")
 
 
 def prepare_generator(
@@ -105,7 +102,7 @@ def _setup(config: StackConfig, names: list[str]) -> int:
     if result := prepare_generator(config, platformio, names):
         return result
     root = config.path.parent
-    _generate(config, names)
+    write_profiles(config, names, generate=True)
     profile = default_core_profile(config.platformio.core_profiles)
     envs = [core_build_env(config, key, profile) for key in names]
     command = pio_command(str(root), envs, target=None)
@@ -116,58 +113,23 @@ def _setup(config: StackConfig, names: list[str]) -> int:
             f"Retry with {stack_command('setup', config)}.\n"
         )
         return result
-    record_setup(root, platformio, [root / ".pio/build" / env / "firmware.hex" for env in envs])
-    sys.stdout.write("Core setup complete. Keep lsh_devices.lock.toml with your configuration.\n")
-    for env in envs:
-        sys.stdout.write(f"- {display_path(root / '.pio/build' / env / 'firmware.hex')}\n")
+    build = build_directory(root)
+    binaries = [build / env / "firmware.hex" for env in envs]
+    record_setup(config, platformio, binaries)
+    sys.stdout.write("Core setup complete. Keep the ID lock with your configuration.\n")
+    for binary in binaries:
+        sys.stdout.write(f"- {display_path(binary)}\n")
     sys.stdout.write(
         f"Check the wiring: {stack_command('explain', config, *device_arguments(names[0]))}\n"
+        "Built locally. Nothing has been flashed. USB upload is a separate step.\n"
     )
     return 0
 
 
 def _generated_problems(config: StackConfig, names: list[str]) -> list[str]:
     """The Core owns its headers and lock. The launcher owns the PlatformIO profiles."""
-    if config.platformio.uses_project_envs:
-        return core_file_problems(config)
-    problems = check_rendered_files({config.path.parent / OVERLAY: core_overlay(config, names)})
+    problems = check_rendered_files(render_core_files(config, names))
     return problems + core_file_problems(config)
-
-
-def _status(config: StackConfig, names: list[str], *, verbose: bool) -> None:
-    root = config.path.parent
-    sys.stdout.write(f"Standalone Core | {display_path(config.path)}\n")
-    platformio = platformio_invocation()
-    if not platformio:
-        sys.stdout.write("Install PlatformIO Core to build your controllers.\n")
-    tool, source = core_tool_candidate(config.core)
-    problems: list[str] = []
-    if tool is None:
-        sys.stdout.write("First setup will install the Core generator.\n")
-    else:
-        problems = _generated_problems(config, names)
-        for problem in problems:
-            sys.stdout.write(f"{problem}\n")
-    profile = default_core_profile(config.platformio.core_profiles)
-    outputs = {
-        name: root / ".pio/build" / core_build_env(config, name, profile) / "firmware.hex"
-        for name in names
-    }
-    firmware, changes = firmware_report(config, outputs, problems)
-    for name, path in outputs.items():
-        sys.stdout.write(f"- {name}: {firmware[path]} ({display_path(path)})\n")
-    if verbose:
-        sys.stdout.write(f"Project: {root}\nPlatformIO: {platformio}\nGenerator: {source} {tool}\n")
-    advice = stack_command("setup", config)
-    if changes and platformio:
-        advice = core_build_advice(config, changes)
-    elif problems and not changes:
-        advice = stack_command("generate", config)
-    elif tool and platformio and not problems:
-        advice = firmware_advice(config, firmware) or stack_command(
-            "explain", config, *device_arguments(names[0])
-        )
-    sys.stdout.write(f"Next: {advice}\n")
 
 
 def _commands(config: StackConfig, names: list[str]) -> None:
@@ -202,6 +164,34 @@ def _show_declarations(device: dict[str, object]) -> None:
                             fields["short"] = f"{short} ({target['pin']})"
                     values = ", ".join(f"{k}={v}" for k, v in fields.items())
                     sys.stdout.write(f"- {group}.{name}: {values}\n")
+
+
+def initial_wiring(config: StackConfig) -> None:
+    """Display the final saved choices once. Never store a second copy of the wiring."""
+    devices = _topology(config.core.devices)
+    core = project_core(config)
+    try:
+        tool, _ = core_tool_candidate(core)
+        resolved = run_core_tool(core, "--explain") if tool and tool.is_file() else None
+    except StackConfigError as exc:
+        # A failed installation must not hide the saved wiring or the build result.
+        sys.stderr.write(f"Cannot resolve the initial wiring: {exc}\n")
+        resolved = None
+    if resolved:
+        sys.stdout.write(f"Initial wiring | resolved by the Core generator\n{resolved}")
+    else:
+        sys.stdout.write("Initial wiring | TOML declarations (unresolved)\n")
+    profile = default_core_profile(config.platformio.core_profiles)
+    for key, device in devices.items():
+        sys.stdout.write(f"- Core key {key} | {core_build_env(config, key, profile)}\n")
+        if not resolved:
+            _show_declarations(device)
+        if config.path != config.core.devices and (
+            not config.bridge.selected_devices or key in config.bridge.selected_devices
+        ):
+            env = bridge_build_env(config, bridge_profiles_for_device(config, key)[0])
+            sys.stdout.write(f"  Bridge {env} | Homie Device ID: {device.get('name', key)}\n")
+    sys.stdout.write("Check the pins against your wiring. No live devices were checked.\n")
 
 
 def show_wiring(
@@ -241,25 +231,9 @@ def show_wiring(
     sys.stdout.write(f"Build: {stack_command('core', config, 'build', *device_arguments(key))}\n")
 
 
-def _doctor(config: StackConfig, names: list[str], *, strict: bool) -> int:
-    if issues := profile_problems(config):
-        sys.stdout.write("\n".join(issues) + "\n")
-        return 1
-    report, problems = core_diagnostics(config.core)
-    if stale := _generated_problems(config, names):
-        sys.stdout.write("\n".join(stale) + f"\nRun {stack_command('generate', config)}.\n")
-        return 1
-    warnings = project_warnings(config, config.path.parent / "generated")
-    warnings.extend(unbridged_clicks(config.core, tuple(names)))
-    sys.stdout.write(report or ("" if warnings else "No doctor findings.\n"))
-    for warning in warnings:
-        sys.stdout.write(f"warning: {warning}\n")
-    return int(strict and (bool(warnings) or problems))
-
-
 def _show_network_advice(config: StackConfig, names: list[str], args: argparse.Namespace) -> None:
     """Keep warnings scoped to the controller being inspected."""
-    if args.command in {"status", "setup", "explain", "check", "generate"}:
+    if args.command in {"setup", "explain", "check", "generate"}:
         selected = (args.device,) if args.command == "explain" else tuple(names)
         for note in unbridged_clicks(config.core, selected):
             sys.stdout.write(f"Warning: {note}\n")
@@ -272,14 +246,10 @@ def inspect_core(args: argparse.Namespace, source: Path) -> int:
     _show_network_advice(config, names, args)
     if args.command == "setup":
         return _setup(config, names)
-    if args.command == "status":
-        _status(config, names, verbose=args.verbose)
-    elif args.command == "commands":
+    if args.command == "commands":
         _commands(config, names)
     elif args.command == "explain":
         show_wiring(config, args.device, verbose=args.verbose)
-    elif args.command == "doctor":
-        return _doctor(config, names, strict=args.strict)
     elif args.command == "templates":
         return update_templates(config, action=args.action)
     elif args.command == "check":
@@ -291,7 +261,7 @@ def inspect_core(args: argparse.Namespace, source: Path) -> int:
             run_core_tool(config.core, "--list-devices")
         sys.stdout.write(check_report(problems))
     elif args.command == "generate":
-        _generate(config, names)
+        write_profiles(config, names, generate=True)
         sys.stdout.write("Core headers, ID lock and PlatformIO profiles are current.\n")
     else:
         raise StackConfigError(

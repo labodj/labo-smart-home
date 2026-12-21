@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import configparser
 import fnmatch
 import hashlib
 import io
@@ -47,9 +48,11 @@ def _projects(config: StackConfig) -> dict[Path, tuple[str, ...]]:
     return {core: ("core",), bridge: ("bridge", "homie")}
 
 
-def local_sources(project: Path) -> dict[str, Path]:
+def local_sources(
+    project: Path, *, preview: configparser.ConfigParser | None = None
+) -> dict[str, Path]:
     """Read the same named links as PlatformIO, including hand-written projects."""
-    ini = read_platformio_config(project)
+    ini = preview if preview is not None else read_platformio_config(project)
     if ini is None:
         return {}
     sources: dict[str, Path] = {}
@@ -83,9 +86,11 @@ def _check_override(project: Path) -> None:
         )
 
 
-def pinned_version(project: Path, package: str) -> str | None:
+def pinned_version(
+    project: Path, package: str, *, preview: configparser.ConfigParser | None = None
+) -> str | None:
     """Read exact release pins from the project, including user overrides."""
-    ini = read_platformio_config(project)
+    ini = preview if preview is not None else read_platformio_config(project)
     if ini is None:
         return None
     name = re.escape(package)

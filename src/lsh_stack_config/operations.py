@@ -19,7 +19,7 @@ from .development import project_tools
 from .errors import StackConfigError
 from .models import BridgeProfileSettings, JsonObject, StackConfig
 from .paths import DEFAULT_OUTPUT_DIR
-from .render import write_output_tree
+from .render import STACK_OUTPUTS, check_output_paths, render_output_tree, write_rendered_files
 from .render_common import (
     bridge_build_env,
     bridge_devices,
@@ -109,12 +109,14 @@ def prepare_bridge_files(
 ) -> dict[Path, str]:
     """Persist local IDs before the first export, even when starting with the Bridge."""
     output = config.path.parent / DEFAULT_OUTPUT_DIR
-    first_export = not (output / "lsh-stack-config.json").is_file()
+    files = render_output_tree(output, config, stack)
+    first_export = not (output / STACK_OUTPUTS.export).is_file()
     if managed_core(config) and (include_core or first_export):
+        check_output_paths(config, files)
         # PlatformIO fingerprints the include tree before running pre-build scripts.
         # An empty first tree would invalidate every sibling build on the next run.
         sys.stdout.write(run_core_tool(project_core(config)))
-    return write_output_tree(output, config, stack)
+    return write_rendered_files(config, files)
 
 
 def bridge_operation(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> int:

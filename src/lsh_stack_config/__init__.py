@@ -14,6 +14,6 @@ if sys.version_info < (3, 11):  # noqa: UP036 - zipapps bypass package metadata.
 from .composer import compose_stack
 from .parser import load_stack_config
 
-__version__ = "2.0.1"
+__version__ = "3.0.0"
 
 __all__ = ["__version__", "compose_stack", "load_stack_config"]

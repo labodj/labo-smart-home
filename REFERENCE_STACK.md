@@ -213,8 +213,9 @@ A few design choices have stayed consistent through the years:
 
 Edit `lsh_devices.toml` for wiring and local actions. A PlatformIO build compiles that
 description into a static controller profile. With an ESP32 the additional
-`lsh_stack.toml` describes board, network and distributed actions. Controllers with the
-same Bridge profile share one ESP32 binary.
+`lsh_stack.toml` describes connected controllers, network settings and distributed
+actions. The ESP32 board and both UART pins live in `bridge/platformio.local.ini`.
+Controllers with the same Bridge profile share one ESP32 binary.
 
 See the [stack configuration reference](./STACK_CONFIG.md) for per-device profiles,
 Node-RED import, USB, OTA, template updates and local libraries.

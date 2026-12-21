@@ -35,7 +35,7 @@ prepare_project() {
 cp "$archive" "$tmpdir/lsh-stack.pyz"
 (
   cd "$tmpdir"
-  python lsh-stack.pyz new my-lsh-installation --bridge
+  python lsh-stack.pyz new my-lsh-installation --bridge --annotated
   cd my-lsh-installation
   mv ../lsh-stack.pyz ../download-moved.pyz
   prepare_project
@@ -47,6 +47,7 @@ cp "$archive" "$tmpdir/lsh-stack.pyz"
     test -s core/.pio/build/core_panel/firmware.hex
     test -s core/.pio/build/core_panel/.lsh-core.sha256
     test -s bridge/.pio/build/bridge_release/firmware.bin
+    python "$repo_root/scripts/check_bridge_options.py" "${LSH_LOCAL_REPOSITORIES_ROOT:-$PWD/bridge/.pio/libdeps/bridge_release}/lsh-bridge"
     report_phase "Core and Bridge setup (pinned)"
     # CI compares release digests. Avoid a duplicate build for identical archives.
     if [[ "${LSH_TEST_STABLE:-false}" == true ]]; then
@@ -92,7 +93,7 @@ PYMETA
     y panel y hall n \
     light R0 y desk R1 n lamp R0 n \
     wall_button A0 1 y reading A1 2 n entrance A0 1 n \
-    y esp32dev 16,17 localhost 1883 '' y n |
+    y '' 16,17 localhost 1883 '' n y n n |
     python lsh-stack.pyz new "$tmpdir/guided"
   cd "$tmpdir/guided"
   prepare_project
@@ -141,7 +142,7 @@ printf '%s\n' \
   y kitchen y hall n \
   light R0 n lamp R1 n \
   wall A0 1 n entrance A2 1 n \
-  '' y n |
+  '' n y n n |
   python "$archive" new "$tmpdir/local-guided"
 (
   cd "$tmpdir/local-guided"

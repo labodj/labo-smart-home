@@ -3,32 +3,48 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from importlib.resources import files as package_files
 from pathlib import Path
+from typing import NamedTuple
 
+from .build_contract import check_build_flags
 from .composer import network_click_index, unmapped_clicks
-from .deploy import (
-    BridgeOtaArtifacts,
-    render_bridge_ota_config,
-)
+from .deploy import render_bridge_ota_config
 from .development import local_sources
+from .errors import StackConfigError
 from .models import JsonObject, StackConfig
 from .paths import display_path, path_from
-from .render_common import bridge_label, core_build_keys, json_list, json_object
+from .platformio_utils import bridge_fragment, core_fragment, target_script
+from .render_common import bridge_label, core_build_env, core_build_keys, json_list, json_object
 from .render_guides import render_generated_readme
 from .render_node_red import node_red_settings, render_node_red_flow
 from .render_platformio import render_core_profiles, render_platformio_bridge_ini
 from .template_updates import _atomic_write, _safe_path
 
 
+class StackFiles(NamedTuple):
+    """Files owned by the shared installation, including optional broker tools."""
+
+    export: str = "lsh-stack-config.json"
+    flow: str = "node-red-flow.json"
+    guide: str = "README.generated.md"
+    settings: str = "bridge-ota.json"
+    updater: str = "bridge-ota.py"
+    verifier: str = "bridge-verify.py"
+
+
+STACK_OUTPUTS = StackFiles()
+
+
 def _helper(name: str) -> str:
     """Load executable source from the package, including inside the zipapp."""
-    return (
-        package_files("lsh_stack_config")
-        .joinpath("resources")
-        .joinpath(name)
-        .read_text(encoding="utf-8")
-    )
+    package = package_files("lsh_stack_config")
+    script = package.joinpath("resources").joinpath(name).read_text(encoding="utf-8")
+    if name == "platformio_bridge_targets.py":
+        shared = package.joinpath("ota_batch.py").read_text(encoding="utf-8")
+        return shared + "\n" + script
+    return script
 
 
 def stack_json(stack: JsonObject) -> str:
@@ -81,13 +97,34 @@ def write_if_changed(path: Path, content: str) -> str | None:
 
 def write_output_tree(output_dir: Path, config: StackConfig, stack: JsonObject) -> dict[Path, str]:
     """Apply one inventory. A missing value retires only that specific managed file."""
-    return write_rendered_files(output_dir, render_output_tree(output_dir, config, stack))
+    return write_rendered_files(config, render_output_tree(output_dir, config, stack))
 
 
-def write_rendered_files(output_dir: Path, files: dict[Path, str | None]) -> dict[Path, str]:
-    """Check all destinations before replacing a generated file."""
+def check_output_paths(config: StackConfig, files: Mapping[Path, str | None]) -> None:
+    """Check all destinations before replacing a generated file or updating the ID lock."""
+    root = config.path.parent
+    projects = {
+        path: fragment.parent.parent
+        for fragment in (core_fragment(config), bridge_fragment(config))
+        for path in (fragment, target_script(fragment))
+    }
     for path in files:
-        _safe_path(output_dir.parent, path)
+        # A stack may explicitly reference a sibling project. Only its own
+        # two generated files are eligible for writes outside the stack.
+        owner = projects.get(path, root)
+        _safe_path(root if owner.is_relative_to(root) else owner.parent, path)
+        if path in projects and path.suffix == ".py" and path.is_file():
+            expected = _helper(path.name.replace("-", "_"))
+            if path.read_text(encoding="utf-8") != expected:
+                raise StackConfigError(
+                    f"Preserved custom script {display_path(path)}. Move it to scripts/ "
+                    "and add it to extra_scripts before regenerating."
+                )
+
+
+def write_rendered_files(config: StackConfig, files: Mapping[Path, str | None]) -> dict[Path, str]:
+    """Apply a complete plan. Preserve timestamps for identical inputs."""
+    check_output_paths(config, files)
     changes: dict[Path, str] = {}
     for path, content in files.items():
         if content is None:
@@ -106,16 +143,22 @@ def output_summary(changes: dict[Path, str]) -> str:
     return "".join(f"- {action} {display_path(path)}\n" for path, action in changes.items())
 
 
-def render_core_files(
-    output_dir: Path, config: StackConfig, names: list[str]
-) -> dict[Path, str | None]:
+def render_core_files(config: StackConfig, names: list[str]) -> dict[Path, str]:
     """Core builds can refresh their own files even when network setup is incomplete."""
+    ini = core_fragment(config)
     if config.platformio.uses_project_envs:
+        environments = tuple(
+            f"env:{core_build_env(config, device, profile)}"
+            for profile in config.platformio.core_profiles
+            for device in names
+        )
+        check_build_flags(ini, "", environments=environments)
         return {}
-    ini = output_dir / "platformio-core.ini"
-    targets = output_dir / "platformio-core-targets.py"
+    targets = target_script(ini)
+    content = render_core_profiles(config, names, ini, targets)
+    check_build_flags(ini, content)
     return {
-        ini: render_core_profiles(config, names, ini, targets),
+        ini: content,
         targets: _helper("platformio_core_targets.py"),
     }
 
@@ -141,27 +184,26 @@ def render_output_tree(
     """One source of truth for generation and read-only freshness checks."""
     logic = node_red_settings(stack)
     files: dict[Path, str | None] = {
-        output_dir / "lsh-stack-config.json": stack_json(stack),
-        output_dir / "node-red-flow.json": json.dumps(render_node_red_flow(logic), indent=2) + "\n",
-        **render_core_files(output_dir, config, core_build_keys(stack)),
+        output_dir / STACK_OUTPUTS.export: stack_json(stack),
+        output_dir / STACK_OUTPUTS.flow: json.dumps(render_node_red_flow(logic), indent=2) + "\n",
+        **render_core_files(config, core_build_keys(stack)),
     }
-    bridge_targets = output_dir / "platformio-bridge-targets.py"
+    bridge_ini = bridge_fragment(config)
+    bridge_targets = target_script(bridge_ini)
     ota = config.broker is not None
-    script, settings = output_dir / "bridge-ota.py", output_dir / "bridge-ota.json"
+    script, settings = output_dir / STACK_OUTPUTS.updater, output_dir / STACK_OUTPUTS.settings
     files[bridge_targets] = _helper("platformio_bridge_targets.py") if ota else None
-    files[output_dir / "bridge-verify.py"] = (
+    files[output_dir / STACK_OUTPUTS.verifier] = (
         package_files("lsh_stack_config").joinpath("ota_verify.py").read_text(encoding="utf-8")
         if ota
         else None
     )
     files[script] = _ota_helper(config, output_dir) if ota else None
     files[settings] = stack_json(render_bridge_ota_config(config)) if ota else None
-    bridge_ota = BridgeOtaArtifacts(script=script, config=settings) if ota else BridgeOtaArtifacts()
-    bridge_ini = output_dir / "platformio-bridge.ini"
     files[bridge_ini] = render_platformio_bridge_ini(
-        config, stack, bridge_ini, bridge_targets if ota else None, bridge_ota
+        config, stack, bridge_ini, bridge_targets if ota else None, output_dir
     )
-    files[output_dir / "README.generated.md"] = render_generated_readme(config, stack, output_dir)
+    files[output_dir / STACK_OUTPUTS.guide] = render_generated_readme(config, stack, output_dir)
     return files
 
 
@@ -170,12 +212,12 @@ def generated_file_problems(output_dir: Path, config: StackConfig, stack: JsonOb
     return check_rendered_files(render_output_tree(output_dir, config, stack))
 
 
-def check_rendered_files(files: dict[Path, str | None]) -> list[str]:
+def check_rendered_files(files: Mapping[Path, str | None]) -> list[str]:
     """Return user-facing problems in render order."""
     return list(rendered_file_issues(files).values())
 
 
-def rendered_file_issues(files: dict[Path, str | None]) -> dict[Path, str]:
+def rendered_file_issues(files: Mapping[Path, str | None]) -> dict[Path, str]:
     """Keep paths structured so build advice never depends on translated messages."""
     problems: dict[Path, str] = {}
     for path, content in files.items():

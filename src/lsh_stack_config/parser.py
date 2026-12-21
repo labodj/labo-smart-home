@@ -520,12 +520,17 @@ MAX_SERIAL_PIN = 127
 
 
 def _parse_bridge(table: TomlTable) -> BridgeSettings:
+    if hardware := {"board", "rx_pin", "tx_pin"}.intersection(table):
+        names = ", ".join(sorted(hardware))
+        _fail(
+            f"Move {names} from [bridge] to [hardware] in the Bridge project's "
+            "platformio.local.ini. Set board without quotes and both rx_pin and tx_pin "
+            "as numbers. Remove the old TOML entries and check platformio.ini uses "
+            "${hardware.board}, ${hardware.rx_pin} and ${hardware.tx_pin}."
+        )
     _reject_unknown(
         table,
         {
-            "board",
-            "rx_pin",
-            "tx_pin",
             "max_rx_bytes_per_loop",
             "msgpack_frame_idle_timeout",
             "bootstrap_request_interval",
@@ -537,22 +542,7 @@ def _parse_bridge(table: TomlTable) -> BridgeSettings:
         },
         "bridge",
     )
-    board = _optional_string(table, "board", "bridge")
-    if board and not BOARD_ID.fullmatch(board):
-        _fail("bridge.board must be a PlatformIO board ID, for example esp32dev.")
-    rx = tx = None
-    if board not in (None, "esp32dev") or "rx_pin" in table or "tx_pin" in table:
-        if not {"rx_pin", "tx_pin"} <= table.keys():
-            _fail("Set bridge.rx_pin and bridge.tx_pin to match the board wiring.")
-        rx = _int(table["rx_pin"], "bridge.rx_pin", minimum=0, maximum=MAX_SERIAL_PIN)
-        tx = _int(table["tx_pin"], "bridge.tx_pin", minimum=0, maximum=MAX_SERIAL_PIN)
-        if rx == tx:
-            _fail("The Bridge serial RX and TX pins must be different.")
-
     return BridgeSettings(
-        board=board,
-        rx_pin=rx,
-        tx_pin=tx,
         max_rx_bytes_per_loop=_int(
             table["max_rx_bytes_per_loop"], "bridge.max_rx_bytes_per_loop", minimum=1, maximum=65535
         )
@@ -577,7 +567,7 @@ def _parse_defines(table: TomlTable) -> dict[str, DefineValue]:
         if _IDENTIFIER_RE.fullmatch(name) is None:
             _fail(f"{path} must be a valid C/C++ preprocessor define name.")
         if name in {"CONFIG_ARDCOM_SERIAL_RX_PIN", "CONFIG_ARDCOM_SERIAL_TX_PIN"}:
-            _fail(f"Use bridge.rx_pin and bridge.tx_pin instead of {path}.")
+            _fail(f"Use [hardware] rx_pin and tx_pin in platformio.local.ini instead of {path}.")
         value = _define_value(raw_value, path)
         if isinstance(value, bool) and managed_define(name):
             _fail(f"{path} requires a value, not a boolean switch.")

@@ -21,8 +21,13 @@ logic_root = os.environ.get("LSH_LOGIC_ROOT")
 core_tool = root.parent / "lsh-core/tools/generate_lsh_static_config.py"
 
 # Preserve the examples' relative path to the sibling lsh-core checkout.
-with TemporaryDirectory(dir=root) as work:
-    examples = Path(work)
+with TemporaryDirectory() as work:
+    examples = Path(work) / "labo-smart-home/examples"
+    examples.mkdir(parents=True)
+    inputs = Path("lsh-core/examples/multi-device-project")
+    (Path(work) / inputs).mkdir(parents=True)
+    for config in (root.parent / inputs).glob("lsh_devices*.toml"):
+        shutil.copy(config, Path(work) / inputs)
     deployments = []
     for name in ("minimal", "network-clicks", "complete"):
         source = root / "examples" / f"lsh_stack.{name}.toml"

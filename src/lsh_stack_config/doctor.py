@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import configparser
+import re
 from pathlib import Path
 
 from .commands import stack_command
 from .models import StackConfig
+from .parser import BOARD_ID, MAX_SERIAL_PIN
 from .paths import display_path
 from .platformio_utils import (
     PLATFORMIO_CONFIG_ERRORS,
+    bridge_fragment,
+    core_fragment,
     extra_configs_include,
     load_platformio_config,
     option_values,
@@ -33,6 +38,35 @@ def doctor_fix(message: str, config_path: Path) -> str:
     return "run the check command after editing the source TOML files."
 
 
+def _hardware_problem(project: Path, ini: configparser.ConfigParser) -> str | None:
+    """Validate literal hardware values only for projects using the starter substitutions."""
+    board = ini.get("env", "board", fallback="")
+    flags = ini.get("env", "build_flags", fallback="")
+    if "${hardware." not in board and "${hardware." not in flags:
+        return None
+    where = f"[hardware] in {display_path(project / 'platformio.local.ini')}"
+    if "${hardware.board}" in board and not BOARD_ID.fullmatch(
+        ini.get("hardware", "board", fallback="")
+    ):
+        return f"Set an unquoted PlatformIO board ID under {where}."
+    pins = []
+    for key in ("rx_pin", "tx_pin"):
+        if f"${{hardware.{key}}}" not in flags:
+            continue
+        value = ini.get("hardware", key, fallback="")
+        if not re.fullmatch(r"0|[1-9][0-9]{0,2}", value) or int(value) > MAX_SERIAL_PIN:
+            return f"Set {key} to a decimal pin number (0..{MAX_SERIAL_PIN}) under {where}."
+        pins.append(value)
+    if len(set(pins)) != len(pins):
+        return f"Choose different rx_pin and tx_pin values under {where}."
+    pin_flag = re.search(
+        r"CONFIG_ARDCOM_SERIAL_(?:RX|TX)_PIN\b", ini.get("local", "flags", fallback="")
+    )
+    if pin_flag:
+        return f"Remove duplicate pin flag {pin_flag[0]} from [local]. Use {where}."
+    return None
+
+
 def profile_problems(config: StackConfig, *, bridge_only: bool = False) -> list[str]:
     """Catch missing personal profile sections before building the other controllers."""
     settings = config.platformio
@@ -40,8 +74,9 @@ def profile_problems(config: StackConfig, *, bridge_only: bool = False) -> list[
     if not bridge_only and not settings.uses_project_envs:
         core = settings.core_project or config.core.devices.parent
         projects[core] = {profile.base_env for profile in settings.core_profiles}
+    bridge = None
     if config.path != config.core.devices:
-        bridge = settings.bridge_project or config.path.parent / "bridge"
+        bridge = bridge_fragment(config).parent.parent
         projects.setdefault(bridge, set()).update(p.base_env for p in settings.bridge_profiles)
 
     problems = []
@@ -54,6 +89,8 @@ def profile_problems(config: StackConfig, *, bridge_only: bool = False) -> list[
                 f"Cannot read {display_path(project / 'platformio.ini')} or its extra_configs."
             )
             continue
+        if project == bridge and (problem := _hardware_problem(project, ini)):
+            problems.append(problem)
         missing = {s for base in bases for s in section_refs(base) if not ini.has_section(s)}
         if missing:
             sections = ", ".join(f"[{s}]" for s in sorted(missing))
@@ -64,40 +101,24 @@ def profile_problems(config: StackConfig, *, bridge_only: bool = False) -> list[
     return problems
 
 
-def project_warnings(config: StackConfig, output_dir: Path) -> list[str]:
-    """Return non-fatal warnings about missing generated files and stale includes."""
-    warnings: list[str] = []
-    project_dir = config.path.parent
-    generated_dir = output_dir if output_dir.is_absolute() else project_dir / output_dir
-
-    if (
-        not config.platformio.uses_project_envs
-        and not (generated_dir / "platformio-core.ini").exists()
-    ):
-        missing = generated_dir / "platformio-core.ini"
-        warnings.append(f"run generate before opening PlatformIO: missing {display_path(missing)}.")
-    standalone = config.path == config.core.devices
-    if not standalone and not (generated_dir / "platformio-bridge.ini").exists():
-        missing = generated_dir / "platformio-bridge.ini"
-        warnings.append(f"run generate before opening PlatformIO: missing {display_path(missing)}.")
-
+def project_warnings(config: StackConfig) -> list[str]:
+    """Report missing project profiles and incorrect extra_configs."""
+    fragments = {}
     if not config.platformio.uses_project_envs:
+        fragments["core"] = core_fragment(config)
+    if config.path != config.core.devices:
+        fragments["bridge"] = bridge_fragment(config)
+    warnings = []
+    for label, fragment in fragments.items():
+        if not fragment.is_file():
+            warnings.append(
+                f"run generate before opening PlatformIO: missing {display_path(fragment)}."
+            )
         warnings.extend(
             _platformio_fragment_warnings(
-                label="core",
-                project=config.platformio.core_project or config.core.devices.parent,
-                fragment=generated_dir / "platformio-core.ini",
+                label=label, project=fragment.parent.parent, fragment=fragment
             )
         )
-    if standalone:
-        return warnings
-    warnings.extend(
-        _platformio_fragment_warnings(
-            label="bridge",
-            project=config.platformio.bridge_project or project_dir / "bridge",
-            fragment=generated_dir / "platformio-bridge.ini",
-        )
-    )
     return warnings
 
 

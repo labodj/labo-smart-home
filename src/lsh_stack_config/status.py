@@ -7,15 +7,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import __version__, cli_runtime
-from .commands import device_arguments, stack_command
+from .commands import command_arguments, device_arguments, display_command, stack_command
 from .composer import compose_stack, unmapped_clicks
 from .core_export import (
-    changed_controllers,
+    CoreToolError,
     core_file_problems,
+    core_keys,
     core_tool_candidate,
     load_core_export,
+    lock_recovery,
     managed_core,
     network_core,
+    stale_controllers,
+    unbridged_clicks,
 )
 from .core_inputs import BUILD_NOTE, build_note, wiring_hashes
 from .development import CustomOverrideError, dependency_modes
@@ -24,7 +28,8 @@ from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import JsonObject, StackConfig
 from .paths import display_path
-from .render import render_output_tree, rendered_file_issues
+from .platformio_utils import BRIDGE_INI, CORE_INI, build_directory, firmware_project
+from .render import check_output_paths, render_core_files, render_output_tree, rendered_file_issues
 from .render_common import (
     bridge_build_env,
     bridge_devices,
@@ -50,28 +55,59 @@ def check_report(problems: list[str] | None) -> str:
 
 
 @dataclass(frozen=True)
+class NextStep:
+    """Only explicit local operations carry executable arguments."""
+
+    message: str
+    arguments: tuple[str, ...] = ()
+    targets: tuple[str, ...] = ()
+
+
+@dataclass
 class StackStatus:
-    """Read-only setup progress, with full validation when lsh-core is available."""
+    """One read-only inspection for standalone and expanded installations."""
 
     config: StackConfig
     output_dir: Path
     core_project: Path
     bridge_project: Path
     platformio: list[str] | None
-    core_tool: str
-    core_tool_ready: bool
-    generated_missing: tuple[Path, ...]
-    warnings: tuple[str, ...]
+    core_tool: str = "not verified"
+    core_tool_ready: bool = False
+    missing_override: bool = False
+    missing_shell: bool = False
+    generated_missing: tuple[Path, ...] = ()
+    warnings: tuple[str, ...] = ()
     firmware: dict[Path, str] = field(default_factory=dict)
     controllers: tuple[str, ...] = ()
     bridges: tuple[str, ...] = ()
-    validation: str = "not verified (run setup)"
+    problem: str = ""
+    recovery: Path | None = None
     generated_problems: tuple[str, ...] = ()
     local_dependencies: dict[str, Path | None] | None = None
     dependency_problem: str | None = None
     custom_overrides: bool = False
     unmapped: tuple[str, ...] = ()
     changes: tuple[str, ...] = ()
+    local_edits: tuple[str, ...] = ()
+    shared_changes: bool = False
+
+    @property
+    def standalone(self) -> bool:
+        """A Core can be built without a network export."""
+        return self.config.path == self.config.core.devices
+
+    @property
+    def valid(self) -> bool:
+        """True only after validation by the generator."""
+        return self.core_tool_ready and not self.problem
+
+    @property
+    def validation(self) -> str:
+        """Keep presentation separate from decisions."""
+        if self.problem:
+            return f"invalid: {self.problem}"
+        return "valid" if self.valid else "not verified (Core generator unavailable)"
 
 
 def generated_problem_report(state: StackStatus) -> str:
@@ -87,34 +123,34 @@ def generated_problem_report(state: StackStatus) -> str:
     return "generated files need attention:\n" + "\n".join(messages) + "\n"
 
 
-def firmware_outputs(config: StackConfig, stack: JsonObject) -> dict[str, Path]:
-    """List the default builds once per controller or assigned bridge profile."""
-    core = config.platformio.core_project or config.core.devices.parent
-    bridge = config.platformio.bridge_project or config.path.parent / "bridge"
-    outputs = {}
+def _core_outputs(config: StackConfig, names: tuple[str, ...]) -> dict[str, Path]:
+    output = build_directory(config.platformio.core_project or config.core.devices.parent)
     profile = default_core_profile(config.platformio.core_profiles)
-    for key in core_build_keys(stack):
-        env = core_build_env(config, key, profile)
-        outputs[key] = core / ".pio/build" / env / "firmware.hex"
+    return {key: output / core_build_env(config, key, profile) / "firmware.hex" for key in names}
+
+
+def firmware_outputs(config: StackConfig, stack: JsonObject) -> dict[str, Path]:
+    """List the default builds once per controller or assigned Bridge profile."""
+    output = build_directory(config.platformio.bridge_project or config.path.parent / "bridge")
+    outputs = _core_outputs(config, tuple(core_build_keys(stack)))
     for key in bridge_devices(stack):
         env = bridge_build_env(config, bridge_profiles_for_device(config, key)[0])
-        outputs[f"Bridge ({env})"] = bridge / ".pio/build" / env / "firmware.bin"
+        outputs[f"Bridge ({env})"] = output / env / "firmware.bin"
     return outputs
 
 
-def firmware_report(
-    config: StackConfig, outputs: dict[str, Path], problems: list[str]
-) -> tuple[dict[Path, str], tuple[str, ...]]:
+def firmware_report(state: StackStatus, outputs: dict[str, Path]) -> None:
     """Keep the exact build targets even after generate has refreshed every header."""
-    names = tuple(key for key, path in outputs.items() if path.suffix == ".hex")
-    hashes = wiring_hashes(config.core.devices)
-    firmware = {
-        path: firmware_status(config, path, hashes.get(key), shared_core=len(names) > 1)
+    hashes = wiring_hashes(state.config.core.devices)
+    state.firmware = {
+        path: firmware_status(
+            state.config, path, hashes.get(key), shared_core=len(state.controllers) > 1
+        )
         for key, path in outputs.items()
     }
-    stale = changed_controllers(names, problems)
-    affected = tuple(k for k in names if k in stale or firmware[outputs[k]] == _CORE_CHANGED)
-    return firmware, affected
+    state.local_edits = tuple(
+        key for key in state.controllers if state.firmware[outputs[key]] == _CORE_CHANGED
+    )
 
 
 def firmware_status(
@@ -123,7 +159,7 @@ def firmware_status(
     """A newer input calls for a build check. File timestamps cannot prove a successful build."""
     if not path.is_file():
         return "missing"
-    project = path.parents[3]
+    project = firmware_project(config, path)
     inputs = [
         project / "platformio.ini",
         project / "src/main.cpp",
@@ -131,9 +167,9 @@ def firmware_status(
     ]
     if path.suffix == ".hex":
         if not config.platformio.uses_project_envs:
-            inputs.append(config.path.parent / "generated/platformio-core.ini")
+            inputs.append(project / CORE_INI)
     else:
-        inputs.append(config.path.parent / "generated/platformio-bridge.ini")
+        inputs.append(project / BRIDGE_INI)
     stamp = path.stat().st_mtime_ns
     # A cache hit can restore an older HEX. Compare contents for the wiring,
     # without claiming that custom sources or the toolchain were verified.
@@ -158,50 +194,74 @@ def firmware_status(
     return "present"
 
 
-def _build_commands(config: StackConfig, files: set[Path]) -> list[str]:
-    """The Bridge profile is part of the binary path, even on a single-device stack."""
-    core = any(p.suffix == ".hex" for p in files)
-    bridges = {p.parent.name for p in files if p.suffix == ".bin"}
-    if core:
-        if bridges:
-            return [stack_command("setup", config)]
-        return [stack_command("core", config, "build", "--all")]
-    return [
-        stack_command("bridge", config, "build", f"--profile={profile.name}")
-        for profile in config.platformio.bridge_profiles
-        if bridge_build_env(config, profile) in bridges
-    ]
+def _operation(state: StackStatus, command: str, *args: str, targets: tuple[str, ...]) -> NextStep:
+    if command != "generate" and not state.platformio:
+        return NextStep(_INSTALL_PLATFORMIO)
+    arguments = command_arguments(command, state.config, *args)
+    return NextStep(f"run {display_command(arguments)}", arguments, targets)
 
 
-def firmware_advice(config: StackConfig, files: dict[Path, str]) -> str:
-    """A missing file needs a build. Cached artifacts can retain their original dates."""
-    missing = {p for p, state in files.items() if state == "missing"}
-    older = {p for p, state in files.items() if state == "older than configuration"}
-    actions = [f"run {cmd}" for cmd in _build_commands(config, missing)]
-    if {p.suffix for p in missing} == {".bin", ".hex"}:
-        return "\n".join(actions)  # Setup covers all assigned firmware.
-    if any(p.suffix == ".hex" for p in missing):
-        older = {p for p in older if p.suffix != ".hex"}
-    if older:
-        actions.append(
-            "Only if you edited the project after the last successful build, run "
-            + "\n".join(_build_commands(config, older))
-            + ". PlatformIO can reuse a cached file with an earlier date."
+def _setup_action(state: StackStatus) -> NextStep:
+    targets = tuple(path.parent.name for path in state.firmware)
+    if not targets:
+        targets = tuple(
+            path.parent.name for path in _core_outputs(state.config, state.controllers).values()
         )
-    if _OLDER_THAN_SHARED_TOML in files.values() and not any(
-        p.suffix == ".hex" for p in missing | older
-    ):
-        actions.append(
-            "The Core TOML is shared. Only build controllers affected by your edit. "
-            f"Skip any already built. See {stack_command('commands', config)}."
-        )
-    return "\n".join(actions)
+        if not state.standalone:
+            targets += tuple(
+                dict.fromkeys(
+                    bridge_build_env(
+                        state.config, bridge_profiles_for_device(state.config, name)[0]
+                    )
+                    for name in state.bridges
+                )
+            )
+    return _operation(state, "setup", targets=targets)
 
 
-def core_build_advice(config: StackConfig, affected: tuple[str, ...]) -> str:
-    """One explicit command even for a controller key beginning with a hyphen."""
+def core_build_advice(state: StackStatus, affected: tuple[str, ...]) -> NextStep:
+    """Name just the controllers that can be proven to need a build."""
     keys = ("--", *affected) if any(k.startswith("-") for k in affected) else affected
-    return stack_command("core", config, "build", *keys)
+    targets = tuple(path.parent.name for path in _core_outputs(state.config, affected).values())
+    return _operation(state, "core", "build", *keys, targets=targets)
+
+
+def _build_step(state: StackStatus, paths: set[Path]) -> NextStep:
+    """Each distinct Bridge profile produces one binary, even with multiple devices."""
+    config = state.config
+    keys = tuple(k for k, p in _core_outputs(config, state.controllers).items() if p in paths)
+    if keys:
+        return core_build_advice(state, keys)
+    for profile in config.platformio.bridge_profiles:
+        env = bridge_build_env(config, profile)
+        if any(path.parent.name == env for path in paths):
+            return _operation(state, "bridge", "build", f"--profile={profile.name}", targets=(env,))
+    return NextStep("check the assigned PlatformIO profiles")
+
+
+def firmware_advice(state: StackStatus) -> NextStep:
+    """An old timestamp alone is inconclusive after a PlatformIO cache hit."""
+    files = state.firmware
+    missing = {p for p, status in files.items() if status == "missing"}
+    if files and len(missing) == len(files):
+        return _setup_action(state)
+    if missing:
+        return _build_step(state, missing)
+    older = {p for p, status in files.items() if status == "older than configuration"}
+    if older:
+        step = _build_step(state, older)
+        if not step.arguments:
+            return step
+        return NextStep(
+            "A build cache can restore older files. Only if you edited these inputs "
+            f"after the last successful build, {step.message}"
+        )
+    if _OLDER_THAN_SHARED_TOML in files.values():
+        return NextStep(
+            "The Core TOML is shared. Only build controllers affected by your edit. "
+            f"Skip any already built. See {stack_command('commands', state.config)}."
+        )
+    return _ready_action(state)
 
 
 def _coordinator_changed(path: Path, stack: JsonObject) -> bool:
@@ -213,121 +273,111 @@ def _coordinator_changed(path: Path, stack: JsonObject) -> bool:
     return not isinstance(previous, dict) or previous.get("coordinator") != stack["coordinator"]
 
 
-def _change_advice(
-    config: StackConfig,
-    changed: set[str],
-    affected: tuple[str, ...],
-    *,
-    firmware: dict[Path, str],
-    can_build: bool,
-) -> tuple[str, ...]:
-    """Separate build inputs from derived reports and deployment-only settings."""
-    actions = []
-    # A local build regenerates the selected Core's headers itself.
-    if changed or not affected:
-        actions.append(f"run {stack_command('generate', config)}")
-    if not can_build and (affected or "platformio-bridge.ini" in changed):
-        actions.append(f"{_INSTALL_PLATFORMIO} before building")
-    if affected:
-        actions.append(("Core: " if changed else "run ") + core_build_advice(config, affected))
-    if "platformio-core.ini" in changed:
-        actions.append("Core profiles changed. Review controller selection before building.")
-    if "platformio-bridge.ini" in changed:
-        binaries = {p for p in firmware if p.suffix == ".bin"}
-        actions.extend(
-            f"Bridge settings changed: {cmd}" for cmd in _build_commands(config, binaries)
-        )
-    if "node-red-flow.json" in changed:
-        actions.append("In Node-RED, use Import Stack Config on the existing LSH Logic node.")
-    return tuple(actions)
-
-
-def inspect_stack_status(
-    config: StackConfig, output_dir: Path, *, stack: JsonObject | None = None
-) -> StackStatus:
-    """Inspect local setup state without generating files or building firmware."""
-    core_project = config.platformio.core_project or config.core.devices.parent
-    bridge_project = config.platformio.bridge_project or config.path.parent / "bridge"
-    core_tool, core_tool_ready = _core_tool_status(config, core_project)
-    platformio = cli_runtime.platformio_invocation()
-    generated_missing: tuple[Path, ...] = ()
-    firmware: dict[Path, str] = {}
-    controllers: tuple[str, ...] = ()
-    bridges: tuple[str, ...] = ()
-    validation = "not verified (run setup)"
-    problems: list[str] = []
-    modes = None
-    dependency_problem = None
-    custom_overrides = False
-    changes: tuple[str, ...] = ()
-    unmapped: tuple[str, ...] = ()
+def _inspect_dependencies(state: StackStatus) -> None:
     try:
-        modes = dependency_modes(config)
-        for name, source in modes.items():
-            if source and not (source / "library.json").is_file():
-                dependency_problem = f"Missing local {name} library at {source}"
-                break
+        state.local_dependencies = dependency_modes(state.config)
     except StackConfigError as exc:
-        dependency_problem = str(exc)
-        custom_overrides = isinstance(exc, CustomOverrideError)
-    if core_tool_ready or stack is not None:
-        try:
-            if stack is None:
-                stack = compose_stack(config, load_core_export(network_core(config)))
-            files = render_output_tree(output_dir, config, stack)
-            generated_missing = tuple(
-                path
-                for path, content in files.items()
-                if content is not None and not path.is_file()
-            )
-            issues = rendered_file_issues(files)
-            problems = list(issues.values())
-            controllers, bridges = tuple(core_build_keys(stack)), tuple(bridge_devices(stack))
-            core_issues = core_file_problems(config) if managed_core(config) else []
-            problems.extend(core_issues)
-            unmapped = unmapped_clicks(config, stack)
-            firmware, affected = firmware_report(
-                config, firmware_outputs(config, stack), core_issues
-            )
-            if not generated_missing and (problems or affected):
-                deployment = output_dir / "lsh-stack-config.json"
-                changes = _change_advice(
-                    config,
-                    {path.name for path in issues},
-                    affected,
-                    firmware=firmware,
-                    can_build=bool(platformio),
-                )
-                if deployment in issues and _coordinator_changed(deployment, stack):
-                    changes += (
-                        "If using the standalone Coordinator, reload lsh-stack-config.json.",
-                    )
-            validation = "valid"
-        except StackConfigError as exc:
-            validation = f"invalid: {exc}"
-    if not validation.startswith("invalid") and (errors := profile_problems(config)):
-        validation = "invalid: " + "\n".join(errors)
-    return StackStatus(
+        state.dependency_problem = str(exc)
+        state.custom_overrides = isinstance(exc, CustomOverrideError)
+        return
+    for name, source in state.local_dependencies.items():
+        if source and not (source / "library.json").is_file():
+            state.dependency_problem = f"Missing local {name} library at {source}"
+            break
+
+
+def _inspect_files(state: StackStatus) -> None:
+    config = state.config
+    stack = None
+    if state.standalone:
+        files: dict[Path, str | None] = dict(render_core_files(config, list(state.controllers)))
+        outputs = _core_outputs(config, state.controllers)
+    else:
+        stack = compose_stack(config, load_core_export(network_core(config)))
+        state.controllers = tuple(core_build_keys(stack))
+        state.bridges = tuple(bridge_devices(stack))
+        state.unmapped = unmapped_clicks(config, stack)
+        files = render_output_tree(state.output_dir, config, stack)
+        outputs = firmware_outputs(config, stack)
+    check_output_paths(config, files)
+    issues = rendered_file_issues(files)
+    state.generated_missing = tuple(
+        p for p, content in files.items() if content is not None and not p.is_file()
+    )
+    state.shared_changes = bool(issues)
+    if issues and not state.generated_missing:
+        state.changes = ("changed files: " + ", ".join(display_path(path) for path in issues),)
+    core_issues = core_file_problems(config) if managed_core(config) else []
+    state.generated_problems = (*issues.values(), *core_issues)
+    firmware_report(state, outputs)
+    if core_issues and not issues and not state.local_edits:
+        state.local_edits = stale_controllers(core_issues, state.controllers)
+    if stack is not None and not state.generated_missing:
+        if state.output_dir / "node-red-flow.json" in issues:
+            state.changes += ("Node-RED: existing flows use Import Stack Config.",)
+        deployment = state.output_dir / "lsh-stack-config.json"
+        if deployment in issues and _coordinator_changed(deployment, stack):
+            state.changes += ("The standalone Coordinator reads the changed deployment.",)
+
+
+def _inspect_project(state: StackStatus) -> None:
+    config = state.config
+    if not config.core.devices.is_file():
+        state.problem = f"Core configuration not found: {display_path(config.core.devices)}"
+        return
+    state.controllers = tuple(core_keys(config))
+    if state.standalone:
+        state.unmapped = unbridged_clicks(config.core, state.controllers)
+    else:
+        state.bridges = network_core(config).selected_devices or state.controllers
+        # The profile and controller names are available before the first
+        # download. Never suggest setup for a selection it cannot build.
+        for target in config.bridge.devices:
+            if target.device not in state.bridges:
+                raise StackConfigError(f"unknown deploy bridge device: {target.device}")
+            bridge_profiles_for_device(config, target.device)
+    projects = (
+        (state.core_project,) if state.standalone else (state.core_project, state.bridge_project)
+    )
+    state.missing_shell = any(not (p / "platformio.ini").is_file() for p in projects)
+    if not state.missing_shell:
+        _inspect_dependencies(state)
+    if problems := profile_problems(config):
+        state.problem = "\n".join(problems)
+        return
+    tool, label = core_tool_candidate(config.core, state.core_project)
+    if tool is None:
+        state.core_tool = label
+    elif not tool.is_file():
+        state.core_tool = f"{label} missing: {display_path(tool)}"
+        state.missing_override = True
+    else:
+        state.core_tool = f"{label} {display_path(tool)}"
+        state.core_tool_ready = True
+    if state.core_tool_ready:
+        _inspect_files(state)
+    state.warnings = tuple(project_warnings(config))
+
+
+def inspect_stack_status(config: StackConfig, output_dir: Path) -> StackStatus:
+    """Inspect local setup state without generating files or building firmware."""
+    state = StackStatus(
         config=config,
         output_dir=output_dir,
-        core_project=core_project,
-        bridge_project=bridge_project,
-        platformio=platformio,
-        core_tool=core_tool,
-        core_tool_ready=core_tool_ready,
-        generated_missing=generated_missing,
-        firmware=firmware,
-        controllers=controllers,
-        bridges=bridges,
-        warnings=tuple(project_warnings(config, output_dir)),
-        validation=validation,
-        generated_problems=tuple(problems),
-        local_dependencies=modes,
-        dependency_problem=dependency_problem,
-        custom_overrides=custom_overrides,
-        changes=changes,
-        unmapped=unmapped,
+        core_project=config.platformio.core_project or config.core.devices.parent,
+        bridge_project=config.platformio.bridge_project or config.path.parent / "bridge",
+        platformio=cli_runtime.platformio_invocation(),
     )
+    try:
+        _inspect_project(state)
+    except CoreToolError as exc:
+        state.problem = f"{display_path(config.core.devices)}: {exc}"
+        if exc.returncode == CoreToolError.INVALID and (lock := lock_recovery(config, exc)):
+            state.recovery = lock
+            state.problem = f"missing or invalid ID lock at {display_path(lock)}"
+    except (StackConfigError, OSError, UnicodeError) as exc:
+        state.problem = str(exc)
+    return state
 
 
 def _dependency_summary(status: StackStatus) -> str:
@@ -340,9 +390,7 @@ def _dependency_summary(status: StackStatus) -> str:
 
 def _summary(status: StackStatus) -> list[str]:
     generated = "not verified"
-    counts = "devices: not verified"
-    if status.validation == "valid":
-        counts = f"controllers: {len(status.controllers)} | bridges: {len(status.bridges)}"
+    if status.valid:
         generated = (
             _generated_status(status.generated_missing)
             if status.generated_missing
@@ -357,89 +405,84 @@ def _summary(status: StackStatus) -> list[str]:
         artifacts += f", {shared} {_OLDER_THAN_SHARED_TOML}"
     if changed := builds.count(_CORE_CHANGED):
         artifacts += f", {changed} with changed Core settings or HEX"
-    return [
-        f"Labo Smart Home {__version__} | {status.config.path.parent.name}",
-        f"- {counts}",
+    label = "Standalone Core" if status.standalone else "Labo Smart Home"
+    lines = [
+        f"{label} {__version__} | {status.config.path.parent}",
+        f"- controllers: {len(status.controllers)} | bridges: {len(status.bridges)}",
         f"- configuration: {status.validation}",
         f"- generated files: {generated}",
         f"- dependencies: {_dependency_summary(status)}",
         f"- firmware files: {artifacts} (build not verified)",
-        *(f"Warning: {note}" for note in status.unmapped),
-        "- live devices: not checked",
-        "next action:",
-        f"- {next_action(status)}",
     ]
+    if status.standalone:
+        lines.extend(
+            f"- {name}: {status.firmware[path]} ({display_path(path)})"
+            for name, path in _core_outputs(status.config, status.controllers).items()
+            if path in status.firmware
+        )
+    if not status.platformio:
+        lines.append("- PlatformIO CLI: not available in this shell")
+    return lines
 
 
-def render_stack_status(status: StackStatus, *, verbose: bool = True) -> str:
-    """Summarize installation readiness and finish with one suggested action."""
-    if not verbose:
-        return "\n".join(_summary(status)) + "\n"
+def render_stack_status(
+    status: StackStatus, *, verbose: bool = True, step: NextStep | None = None
+) -> str:
+    """Finish with exactly the same arguments that an interactive confirmation would run."""
+    lines = _details(status) if verbose else _summary(status)
+    lines.extend(f"Warning: {note}" for note in status.unmapped)
+    lines.extend(f"- {description}" for description in status.changes)
+    lines.append("- live devices: not checked")
+    step = step or next_action(status)
+    if step.targets:
+        lines.append("- targets: " + ", ".join(step.targets))
+    lines.extend(("next action:", f"- {step.message}"))
+    return "\n".join(lines) + "\n"
+
+
+def _details(status: StackStatus) -> list[str]:
     config = status.config
     lines = [
-        "LSH stack status",
+        "Standalone Core status" if status.standalone else "LSH stack status",
         f"- generator: lsh-stack {__version__}",
         f"- generator path: {Path(__file__).parent}",
         f"- launcher: {lsh_stack_command()}",
-        f"- stack config: {display_path(config.path)}",
         f"- core config: {_file_status(config.core.devices)}",
         f"- core project: {display_path(status.core_project)}",
-        f"- bridge project: {display_path(status.bridge_project)}",
         f"- dependencies: {_dependency_summary(status)}",
         f"- PlatformIO CLI: {_platformio_status(status.platformio)}",
         f"- lsh-core generator: {status.core_tool}",
         f"- configuration: {status.validation}",
         "- generated files: "
-        + (
-            _generated_status(status.generated_missing)
-            if status.validation == "valid"
-            else "not verified (run setup)"
-        ),
+        + (_generated_status(status.generated_missing) if status.valid else "not verified"),
         "- generated content: "
         + (
             "outdated/incomplete"
             if status.generated_problems
             else "current"
-            if status.validation == "valid"
+            if status.valid
             else "not verified"
         ),
-        "- firmware: not verified by status. Use setup or build to check compilation.",
-        f"- OTA: {_ota_status(config)}",
+        "- firmware: not verified by status.",
     ]
+    if not status.standalone:
+        lines.extend(
+            (
+                f"- stack config: {display_path(config.path)}",
+                f"- bridge project: {display_path(status.bridge_project)}",
+                f"- OTA: {_ota_status(config)}",
+            )
+        )
     lines.extend(
         f"- firmware file: {display_path(path)} ({state})"
         for path, state in status.firmware.items()
     )
-    if status.warnings:
-        lines.append("warnings:")
-        lines.extend(f"- {warning}" for warning in status.warnings)
-    lines.extend(f"Warning: {note}" for note in status.unmapped)
+    lines.extend(f"Warning: {warning}" for warning in status.warnings)
     lines.extend(f"- {problem}" for problem in status.generated_problems)
-    if status.validation == "valid":
+    if status.valid:
         lines.append(f"- controllers: {len(status.controllers)} | bridges: {len(status.bridges)}")
-    lines.append("- live devices: not checked")
     lines.append(f"Command reference: {stack_command('commands', config)}")
-    if status.validation == "valid":
-        lines.extend(
-            [
-                f"Build: {stack_command('setup', config)}",
-                f"Inspect: {stack_command('core', config, 'list')}",
-                f"Bridges: {stack_command('bridge', config, 'list')}",
-                f"Diagnose: {stack_command('doctor', config)}",
-            ]
-        )
-    lines.append("next action:")
-    lines.append(f"- {next_action(status)}")
-    return "\n".join(lines) + "\n"
-
-
-def _core_tool_status(config: StackConfig, core_project: Path) -> tuple[str, bool]:
-    path, label = core_tool_candidate(config.core, core_project)
-    if path is None:
-        return label, False
-    if not path.is_file():
-        return f"{label} missing: {display_path(path)}", False
-    return f"{label} {display_path(path)}", True
+    return lines
 
 
 def _file_status(path: Path) -> str:
@@ -467,47 +510,45 @@ def _ota_status(config: StackConfig) -> str:
     return "configured"
 
 
-def next_action(status: StackStatus) -> str:
-    """Use one repair priority for status, doctor and post-build guidance."""
+def next_action(status: StackStatus) -> NextStep:
+    """Choose one action from validation results, never from human-readable messages."""
     config = status.config
-    if not config.core.devices.is_file():
-        return f"create or point [core].devices at {display_path(config.core.devices)}"
-    if status.validation.startswith("invalid"):
-        return f"run {stack_command('doctor', config)}"
+    if status.recovery:
+        return NextStep(f"restore the ID lock from backup at {display_path(status.recovery)}")
+    if status.problem:
+        paths = display_path(config.core.devices)
+        if not status.standalone:
+            paths += f" or {display_path(config.path)}"
+        return NextStep(f"correct the reported settings in {paths} or the indicated project file")
+    if status.missing_override:
+        return NextStep(f"correct the generator override ({status.core_tool}) before setup")
+    if status.dependency_problem and not status.custom_overrides:
+        return NextStep(f"resolve dependency overrides: {status.dependency_problem}")
     return _project_action(status)
 
 
-def _project_action(status: StackStatus) -> str:
+def _project_action(status: StackStatus) -> NextStep:
     config = status.config
-    if status.validation != "valid" or any(
-        path.name == "lsh-stack-config.json" for path in status.generated_missing
-    ):
+    if status.missing_shell and status.standalone:
+        return NextStep(f"restore {display_path(status.core_project / 'platformio.ini')}")
+    if not status.valid or status.missing_shell:
         return _setup_action(status)
-    if status.dependency_problem and not status.custom_overrides:
-        return (
-            f"resolve dependency overrides: {status.dependency_problem} "
-            f"Then run {stack_command('dev', config, 'status')}"
-        )
-    if status.generated_problems or status.changes:
-        return "\n".join(status.changes) or f"run {stack_command('generate', config)}"
+    if status.shared_changes or (status.generated_problems and not status.local_edits):
+        targets: tuple[str, ...] = (display_path(config.core.devices),)
+        if not status.standalone:
+            targets += (display_path(config.path),)
+        return _operation(status, "generate", targets=targets)
     if status.warnings:
-        return f"run {stack_command('doctor', config)}"
-    if not status.platformio:
-        return _setup_action(status)
-    return firmware_advice(config, status.firmware) or _ready_action(status)
+        return NextStep(status.warnings[0])
+    if status.local_edits:
+        return core_build_advice(status, status.local_edits)
+    return firmware_advice(status)
 
 
-def _setup_action(status: StackStatus) -> str:
-    command = f"run {stack_command('setup', status.config)}"
-    return command if status.platformio else f"{_INSTALL_PLATFORMIO}, then {command}"
-
-
-def _ready_action(status: StackStatus) -> str:
+def _ready_action(status: StackStatus) -> NextStep:
     config = status.config
-    if config.broker is not None:
-        return f"after provisioning, run {stack_command('bridge', config, 'verify', '--all')}"
+    explain = stack_command("explain", config, *device_arguments(status.controllers[0]))
+    if status.standalone:
+        return NextStep(f"run {explain} to review the wiring before a separate USB upload")
     guide = display_path(status.output_dir / "README.generated.md")
-    if status.controllers:
-        explain = stack_command("explain", config, *device_arguments(status.controllers[0]))
-        return f"run {explain} and follow {guide} for USB upload and first state verification"
-    return f"follow {guide} for USB upload and first state verification"
+    return NextStep(f"run {explain} and follow {guide} for USB upload and first state verification")

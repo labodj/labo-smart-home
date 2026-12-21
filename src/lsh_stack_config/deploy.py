@@ -2,22 +2,10 @@
 
 from __future__ import annotations
 
-import shlex
-from dataclasses import dataclass
 from pathlib import Path
 
-from .errors import StackConfigError
 from .models import BridgeDeployTarget, JsonObject, StackConfig
 from .paths import expand_home
-from .platformio_utils import path_for_platformio
-
-
-@dataclass(frozen=True)
-class BridgeOtaArtifacts:
-    """Generated helper files used by the standard Homie bridge OTA flow."""
-
-    script: Path | None = None
-    config: Path | None = None
 
 
 def bridge_usb_port(config: StackConfig, device: str) -> str | None:
@@ -27,20 +15,6 @@ def bridge_usb_port(config: StackConfig, device: str) -> str | None:
         return target.usb_port
     template = config.bridge.usb_port_template
     return template.format(device=device) if template is not None else None
-
-
-def bridge_ota_template(
-    config: StackConfig, bridge_ota: BridgeOtaArtifacts | None = None
-) -> str | None:
-    """The target helper fills in the interpreter, Homie ID and binary at run time."""
-    if config.broker is None:
-        return None
-    if not bridge_ota or not bridge_ota.script or not bridge_ota.config:
-        raise StackConfigError("The generated Bridge OTA helper and settings are required.")
-    project = config.platformio.bridge_project
-    script = shlex.quote(path_for_platformio(bridge_ota.script, project))
-    settings = shlex.quote(path_for_platformio(bridge_ota.config, project))
-    return f"{{python}} {script} --config {settings} --device-id={{device}} {{firmware}}"
 
 
 def render_bridge_ota_config(config: StackConfig) -> JsonObject:

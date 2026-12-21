@@ -3,9 +3,29 @@
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from importlib.resources import files as package_files
 
-CORE_BASELINE = "6.0.0"
+from .platformio_utils import BRIDGE_INI, CORE_INI
+
+CORE_BASELINE = "7.0.0"
+BRIDGE_BASELINE = "4.0.0"
+
+
+@dataclass(frozen=True)
+class BridgeHardware:
+    """Entered once and kept entirely in the Bridge's personal INI."""
+
+    board: str = "esp32-s3-devkitc1-n16r2"
+    rx: int = 16
+    tx: int = 17
+
+    def render(self) -> str:
+        """PlatformIO substitutes these values in release and debug profiles."""
+        return (
+            "; Match the board and UART wiring before uploading.\n"
+            f"[hardware]\nboard = {self.board}\nrx_pin = {self.rx}\ntx_pin = {self.tx}\n"
+        )
 
 
 # Release and debug profiles have sensible defaults. Custom projects can
@@ -14,10 +34,8 @@ def stack_template(
     keys: list[str] | None = None,
     *,
     devices_path: str = "core/lsh_devices.toml",
-    hardware: tuple[str, int, int] = ("esp32dev", 16, 17),
 ) -> str:
     """Keep deployment details separate from the existing controller TOML."""
-    board, rx, tx = hardware
     selection = f"selected_devices = {json.dumps(keys)}\n" if keys else ""
     return f"""schema_version = 3
 
@@ -26,9 +44,7 @@ def stack_template(
 devices = "{devices_path}"
 
 [bridge]
-board = "{board}"
-rx_pin = {rx}
-tx_pin = {tx}
+# Board and UART pins live in the Bridge project's platformio.local.ini.
 {selection}
 [mqtt]
 codec = "json"
@@ -64,18 +80,20 @@ short = "light"
 """
 )
 
-_CORE_HEADER = """[platformio]
-"""
-
-_CORE_SETTINGS = f"""\
+CORE_PLATFORMIO_TEMPLATE = f"""[platformio]
+; Edit lsh_devices.toml and build the affected environment.
+extra_configs = {CORE_INI.as_posix()}
     platformio.local*.ini
 build_cache_dir = ./.build_cache
+
+[local]
+flags =
 
 [common_base]
 platform = atmelavr@5.3.0
 framework = arduino
 board = controllino_maxi
-monitor_speed = 500000
+monitor_speed = 115200
 lib_deps =
     labodj/lsh-core @ {CORE_BASELINE}
     controllino-plc/CONTROLLINO @ 3.0.10
@@ -85,6 +103,7 @@ build_unflags = -std=gnu++11 -std=c++11
 build_flags =
     -I include
     -std=gnu++17
+    ${{local.flags}}
 
     ; Set timings and features in lsh_devices.toml so the generator and build agree.
     ; Keep custom compiler settings in platformio.local.ini beside this file.
@@ -104,23 +123,19 @@ build_flags =
     -D LSH_DEBUG
 """
 
-# Keep device-specific sections in the generated fragment. A fallback
-# environment here would survive a rename and offer the wrong upload target.
-CORE_PLATFORMIO_TEMPLATE = (
-    _CORE_HEADER + "; Edit lsh_devices.toml and build the affected environment.\n"
-    "extra_configs = ../generated/platformio-core.ini\n" + _CORE_SETTINGS
-)
-
-BRIDGE_PLATFORMIO_TEMPLATE = """[platformio]
-; Run setup once to generate the environments for your actual hardware.
-extra_configs = ../generated/platformio-bridge.ini
+BRIDGE_PLATFORMIO_TEMPLATE = f"""[platformio]
+; Change the board and UART pins in platformio.local.ini.
+extra_configs = {BRIDGE_INI.as_posix()}
     platformio.local*.ini
 build_cache_dir = ./.build_cache
+
+[local]
+flags =
 
 [env]
 platform = https://github.com/pioarduino/platform-espressif32/releases/download/61.04.00/platform-espressif32.zip
 framework = arduino
-board = esp32dev
+board = ${{hardware.board}}
 board_build.partitions = min_spiffs.csv
 board_build.filesystem = littlefs
 monitor_speed = 500000
@@ -129,7 +144,7 @@ lib_compat_mode = strict
 lib_deps =
     ESP32Async/AsyncTCP @ 3.6.1
     labodj/homie-v5 @ 4.2.1
-    labodj/lsh-bridge @ 3.0.0
+    labodj/lsh-bridge @ {BRIDGE_BASELINE}
 build_unflags =
     -std=gnu++11 -std=gnu++17 -std=gnu++20 -std=gnu++23
 build_flags =
@@ -138,16 +153,19 @@ build_flags =
     -D HOMIE_CONVENTION_VERSION=5
     -D HOMIE_USE_LITTLEFS=1
     -D EMC_ALLOW_NOT_CONNECTED_PUBLISH=0
+    -D CONFIG_ARDCOM_SERIAL_RX_PIN=${{hardware.rx_pin}}U
+    -D CONFIG_ARDCOM_SERIAL_TX_PIN=${{hardware.tx_pin}}U
+    ${{local.flags}}
 
 [lsh_bridge_release]
 build_flags =
-    ${env.build_flags}
+    ${{env.build_flags}}
     -D CORE_DEBUG_LEVEL=0
 
 [lsh_bridge_debug]
 build_type = debug
 build_flags =
-    ${env.build_flags}
+    ${{env.build_flags}}
     -D LSH_DEBUG
     -D CORE_DEBUG_LEVEL=2
     -g3
@@ -247,7 +265,13 @@ ETL_PROFILE_OVERRIDE_TEMPLATE = """#pragma once
 BRIDGE_MAIN_TEMPLATE = """#include <Arduino.h>
 #include <lsh_bridge.hpp>
 
-// The library selects a hardware UART. Set the two pins in lsh_stack.toml.
+#if !defined(LSH_BRIDGE_HAS_INDEPENDENT_TIMERS) && \\
+    (defined(CONFIG_STATE_REFRESH_TIMEOUT_MS) || \\
+     defined(CONFIG_SERIAL_REQUEST_TX_RETRY_MS) || defined(CONFIG_MQTT_RETRY_INTERVAL_MS))
+#error "This build requires a Bridge with independent timers. Check the lsh-bridge version."
+#endif
+
+// Set the board and both UART pins in [hardware] in platformio.local.ini.
 lsh::bridge::LSHBridge bridge;
 
 void setup()
@@ -261,6 +285,28 @@ void loop()
 }
 """
 
+_START_GUIDE = """
+## Open this project
+
+Use Python 3.11 or newer from this directory. The launcher shows the next local
+step and waits for confirmation before running it.
+
+| System | Command |
+| --- | --- |
+| Linux or macOS | `python3 lsh-stack.pyz` |
+| Windows (PowerShell) | `py -3 lsh-stack.pyz` |
+| Alternative with Python 3.11+ | `python lsh-stack.pyz` |
+
+Append `commands` to your command for examples with this project's device names.
+Use `status` for a read-only summary, `doctor` for diagnostics and `setup` to build
+all assigned firmware. USB uploads are always separate.
+
+Missing `lsh-stack.pyz`? Restore your saved copy, download it from the
+[launcher releases](https://github.com/labodj/labo-smart-home/releases)
+or run `python3 scripts/build_launcher.py` in the source checkout and copy
+`dist/lsh-stack.pyz` here. Developers can also run `lsh-stack.py` from source.
+"""
+
 _LOCAL_GUIDE = """
 ## Change existing wiring
 
@@ -271,73 +317,69 @@ Keep button names, pins and the ID lock. Change only the action you need.
 - Edit one list under `[devices.NAME.groups]` to change its members.
 - Edit a scene under `[devices.NAME.scenes.SCENE]`. OFF runs before ON and toggle.
 - Set global thresholds in `[timing]`, per-device values in `[devices.NAME.timing]`
-  or use `long = {{ after = "900ms", action = "off", targets = "light" }}` on one button.
+  or use `long = { after = "900ms", action = "off", targets = "light" }` on one button.
 - A short-only button acts on press. Adding a hold moves the short action to
   release. Holding through both thresholds can fire `long` and `super_long`.
 - Indicator rules use `when`. A relay can use `auto_off` or `pulse`.
   Pair mutually exclusive outputs under `[devices.NAME.interlocks.PAIR]`.
 
-Replace NAME with a key from `core list`. Preview with `{lsh_stack_command} explain NAME`.
-Run `{lsh_stack_command} core build NAME` or open `WIRINGplatformio.ini` in
-PlatformIO and build that environment. The build regenerates the headers.
-Run `{lsh_stack_command} status` to see which controllers need rebuilding.
-Use local keys for commands and rules. Each Bridge uses the Homie Device ID
-from its Core's `name` field on the network.
-After adding controllers run `{lsh_stack_command} setup`. For errors use
-`{lsh_stack_command} doctor`. Builds do not upload firmware.
+Use `core list` to find local keys and PlatformIO environments. Replace NAME with
+a key in `explain NAME` to inspect the current actions. Run `core build NAME`
+or open `WIRINGplatformio.ini` in PlatformIO and build that environment.
+The build refreshes its headers. Run `status` again after editing shared settings.
 
 ## Keep a small, restorable project
 
-Save this whole folder, including `WIRINGlsh_devices.lock.toml`, all TOML and INI
-files, `src/`, `include/`, `scripts/`, `generated/`, the launcher and hidden
-`.lsh-stack/` metadata. You may omit `.pio/` and `.build_cache/` directories.
-Keep private overrides and credentials private. The last successful setup
-records build versions in `.lsh-stack/build.txt` when available.
+Save this whole folder, including `WIRINGlsh_devices.lock.toml` (or your configured
+ID lock), TOML and INI files, `src/`, `include/`, `scripts/`, `generated/`, the launcher
+and hidden `.lsh-stack/` metadata. You may omit `.pio/` and `.build_cache/`.
+Keep overrides and credentials private. The last successful setup records build
+versions in `.lsh-stack/build.txt` when available.
 
-After moving or restoring this folder, run `{lsh_stack_command} setup` once
-with the saved launcher. PlatformIO may clear its build cache when the path
-changes. You can also build the saved environments directly. A fresh machine
-needs downloads that may no longer be available. Recover a lost lock from backup.
-Try upgrades only on a copy. Inspect `{lsh_stack_command} templates diff`
-before `templates apply`. Keep local compiler settings in `platformio.local.ini`.
-
-Windows can use `py -3`. On macOS or Linux use `python3`. Python 3.11+ is required.
+Restore a lost lock from backup before building. Run `setup` after moving this
+folder or build the saved environments directly. A fresh machine needs downloads
+that may no longer be available. Try upgrades on a copy. Inspect `templates diff`
+before `templates apply`. Put local compiler settings in `platformio.local.ini`.
 """
 
 
-PROJECT_README_TEMPLATE = """# Labo Smart Home
+PROJECT_README_TEMPLATE = (
+    """# Labo Smart Home
 
-Check `core/lsh_devices.toml` and the ESP32 board and RX/TX in `lsh_stack.toml`.
-Run `{lsh_stack_command} core list` then `{lsh_stack_command} setup` here.
-See `generated/README.generated.md` for firmware paths and network setup.
-Use `{lsh_stack_command} commands` for the commands for your devices.
-
+Check `core/lsh_devices.toml` and the board and RX/TX in `bridge/platformio.local.ini`.
+Keep each controller's local key for commands. Its `name` is the Homie Device ID
+on the network. The matching environments and firmware paths are in
+[the installation guide](generated/README.generated.md) after generation.
+"""
+    + _START_GUIDE
+    + """
 ## Bridge and Node-RED
 
-Edit `lsh_stack.toml` for MQTT, Bridge selection and distributed actions.
-Use `{lsh_stack_command} status` to see which components changed. Run
-`{lsh_stack_command} generate` to refresh the files. For an existing LSH
-Logic node, use **Import Stack Config** with `generated/lsh-stack-config.json`.
+Test a local action over USB before configuring Wi-Fi and MQTT. Edit `lsh_stack.toml`
+for MQTT, Bridge selection and distributed actions. Run `generate` to refresh shared files.
+For an existing LSH Logic node, use **Import Stack Config** with `generated/lsh-stack-config.json`.
 Import the disabled `generated/node-red-flow.json` only for a new flow.
 Keep one active coordinator per group.
-""" + _LOCAL_GUIDE.replace("WIRING", "core/")
+"""
+    + _LOCAL_GUIDE.replace("WIRING", "core/")
+)
+
 
 CORE_PROJECT_README_TEMPLATE = (
     """# Labo Smart Home · Core
 
-Check pins in `lsh_devices.toml`. Run `{lsh_stack_command} status` then
-`{lsh_stack_command} setup`. Setup prints the path of every `firmware.hex`.
-Use `{lsh_stack_command} commands` for the commands for your devices.
+Check pins in `lsh_devices.toml`. Setup prints the path of every `firmware.hex`.
 """
+    + _START_GUIDE
     + _LOCAL_GUIDE.replace("WIRING", "")
     + """
 ## Optional ESP32 Bridge
 
 If `lsh_stack.toml` already exists, see `generated/README.generated.md` after setup.
-Otherwise preview `{lsh_stack_command} bridge add --dry-run`. To connect one controller,
-use `{lsh_stack_command} bridge add NAME`. To connect all controllers from the start,
-use `{lsh_stack_command} bridge add`. The Core keeps its serial port reserved.
-Run `{lsh_stack_command} setup` and follow `generated/README.generated.md`.
+Otherwise preview `bridge add --dry-run`. To connect one controller, use
+`bridge add NAME`. To connect all controllers from the start, use `bridge add`.
+The Core keeps its serial port reserved. Check `bridge/platformio.local.ini`.
+Run `setup` and follow `generated/README.generated.md`.
 The Core and its ID lock stay in this directory.
 """
 )

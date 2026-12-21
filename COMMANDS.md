@@ -6,8 +6,11 @@
 Open the Core folder containing `lsh_devices.toml` and `platformio.ini`, or the expanded
 installation containing `lsh_stack.toml`. The launcher also works from subdirectories.
 Select another project explicitly with `--config PATH`. In a terminal, running the
-archive with no arguments shows the current project or offers to create one. To inspect
-without any prompts, use
+archive with no arguments shows the current project or offers to create one. For an
+existing project it shows one local step. Check the directory, targets and command. Only
+`y` or `yes` runs that command. Enter leaves the installation untouched. It never
+uploads firmware. Open it again after generation to reassess the builds. For a read-only
+summary without prompts, use the following command.
 
 ```bash
 python lsh-stack.pyz status
@@ -15,8 +18,8 @@ python lsh-stack.pyz status
 
 Run `python lsh-stack.pyz commands` for your own device keys and profiles. The menu
 groups Bridges that share one build and previews USB and MQTT operations with
-`--dry-run`. In this guide replace `panel` with a key from the list. Use `py` on Windows
-or `python3` if needed. If a command is missing,
+`--dry-run`. In this guide replace `panel` with a key from the list. Use `py -3` on
+Windows or `python3` on Linux and macOS in place of `python`. If a command is missing,
 [check the launcher version](./README.md#quick-start).
 
 ## Start local
@@ -30,7 +33,10 @@ example that you can edit before building.
 | Start with a local Core                         | `python lsh-stack.pyz new my-home --core`   |
 | Start with a Core and a Bridge                  | `python lsh-stack.pyz new my-home --bridge` |
 
-Use `setup` to build and `check --generated` to verify headers and the ID lock.
+Append `--annotated` to any `new` command to include commented options in the editable
+files. Both forms use the same active configuration. The wizard also offers this choice.
+Use `setup` to build and `check --generated` to verify headers and the ID lock. Firmware
+uploads are separate.
 
 To expand the existing Core, run these from its folder after the first setup.
 
@@ -65,6 +71,12 @@ Bridge. `doctor` includes local timing and fallback advice even after you add a 
 shows the selected Core generator's explanation. Recent Core versions include named
 group members, effective actions and where each hold threshold comes from. Use
 `python lsh-stack.pyz explain panel --verbose` for the full build settings.
+
+`status` reports a completed inspection with exit code 0 even when it finds a problem.
+Use `check --generated` or `doctor --strict` for automated validation. If the Core
+reports a lost ID lock in an existing installation with automatic IDs, restore the
+indicated file from backup. A new project or a file with every wire ID specified
+explicitly can generate a missing lock.
 
 Use `python lsh-stack.pyz status --verbose` for generator paths, dependencies and
 firmware locations. If an input is newer than the firmware and you have not built since
@@ -111,6 +123,13 @@ applies to all firmware dependencies managed by LSH in this project.
 | Select everything from another directory without compiling | `python lsh-stack.pyz dev local --repositories-root ../src --no-build` |
 | Return just Homie to its registry version                  | `python lsh-stack.pyz dev release homie`                               |
 | Restore all declared versions                              | `python lsh-stack.pyz dev release`                                     |
+
+To test one controller with a local Core, run
+`python lsh-stack.pyz dev local core --no-build` and then
+`python lsh-stack.pyz core build panel`. Replace `panel` with its key. The selection
+applies to the whole Core project. PlatformIO can clear the other environments in
+`.pio/build/` when the dependency list changes. Use a separate project copy for a
+one-off experiment if you need to keep those build outputs.
 
 [Local checkouts and manual overrides](./STACK_CONFIG.md#local-libraries) also work for
 a single Core. For Node-RED use
@@ -160,13 +179,21 @@ Only when ready to restart that ESP32, update and verify its state.
 python lsh-stack.pyz ota panel --verify-mirror
 ```
 
+Preview every destination with
+`python lsh-stack.pyz ota --all --verify-mirror --dry-run`. Review the profile, MQTT ID
+and order for each device. With verification enabled, the first failed upload or
+verification stops the batch. Check the summary before retrying. A device marked
+`not sent` received no upload attempt.
+
 ## Maintain project templates
 
 Keep the original folder intact. On a copy, replace the launcher and
 [review changes](./STACK_CONFIG.md#updating-an-installation) before applying them. In a
 standalone project the template commands inspect only the Core files. Edited files stay
 untouched. Keep `.lsh-stack/templates.json` with the project. Run `setup` again after
-applying changes.
+applying changes. For an eligible Core template, the launcher checks the proposed
+dependency against your local INI files and any explicit generator before updating. An
+older cached copy in `.pio` can stay in place until `setup` installs the new version.
 
 | Task                    | Command                                |
 | ----------------------- | -------------------------------------- |

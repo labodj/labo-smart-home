@@ -16,15 +16,20 @@ from lsh_stack_config.development import switch_dependencies
 from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import _helper
+from lsh_stack_config.scaffold_templates import BRIDGE_BASELINE, CORE_BASELINE
 
 
 def _local_repositories(root: Path) -> Path:
-    for name in ("lsh-core", "lsh-bridge", "homie-esp8266"):
+    for name, version in (
+        ("lsh-core", CORE_BASELINE),
+        ("lsh-bridge", BRIDGE_BASELINE),
+        ("homie-esp8266", "4.2.1"),
+    ):
         path = root / name
         path.mkdir(parents=True)
         (path / "library.json").write_text(
             json.dumps(
-                {"version": "6.0.0", "name": "homie-v5" if name == "homie-esp8266" else name}
+                {"version": version, "name": "homie-v5" if name == "homie-esp8266" else name}
             )
         )
     tool = root / "lsh-core" / "tools" / "generate_lsh_static_config.py"
@@ -46,7 +51,7 @@ def test_dev_can_detach_an_incompatible_checkout(
     monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
     select = ["dev", "local", "core", "--repositories-root", str(repo), "--no-build"]
     assert cli.main(select) == 0
-    (repo / "lsh-core/library.json").write_text('{"name":"lsh-core","version":"7.0.0"}')
+    (repo / "lsh-core/library.json").write_text('{"name":"lsh-core","version":"6.0.0"}')
     link = (root if mode == "core" else root / "core") / "platformio.local.lsh.ini"
     assert cli.main(["dev", "status"]) == 0
     assert cli.main(["dev", "release", "core", "--no-build"]) == 0
@@ -194,6 +199,7 @@ def test_dev_rejects_invalid_input_without_switching(tmp_path: Path, problem: st
     config = load_stack_config(installation / "lsh_stack.toml")
     ini = installation / "bridge" / "platformio.ini"
     override = ini.with_name("platformio.local.ini")
+    previous = override.read_bytes()
     if problem == "invalid-ini":
         ini.write_text("missing section header\n")
     elif problem == "missing-library":
@@ -208,7 +214,7 @@ def test_dev_rejects_invalid_input_without_switching(tmp_path: Path, problem: st
     if problem == "invalid-override":
         assert override.read_bytes() == b"\xff"
     else:
-        assert not override.exists()
+        assert override.read_bytes() == previous
 
 
 def test_core_batch_tasks_use_same_profile_without_shell_or_upload(

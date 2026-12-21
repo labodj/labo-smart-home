@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import configparser
 import json
 import os
 import re
@@ -11,15 +12,39 @@ import tomllib
 from dataclasses import replace
 from pathlib import Path
 
-from .development import library_version, pinned_version, project_tools, require_core_version
+from .commands import stack_command
+from .development import (
+    library_version,
+    local_sources,
+    pinned_version,
+    project_tools,
+    require_core_version,
+)
 from .errors import StackConfigError
-from .launcher import lsh_stack_command
 from .models import CoreSettings, JsonObject, StackConfig
 from .paths import expand_home
 from .render_common import core_build_env
 
 _CORE_SCHEMA = 3
 _TOOL_RELATIVE_PATH = Path("tools/generate_lsh_static_config.py")
+
+
+class CoreToolError(StackConfigError):
+    """Keep the generator's exit status until the caller can interpret the operation."""
+
+    INVALID = 2
+
+    def __init__(self, returncode: int | None, detail: str) -> None:
+        """A missing tool has no process exit code. Keep its setup hint for API clients."""
+        self.returncode = returncode
+        self.detail = detail
+        super().__init__(self.message(None))
+
+    def message(self, config: Path | None) -> str:
+        """Point setup at the installation selected by the user."""
+        if self.returncode is None:
+            return f"{self.detail} Run `{stack_command('setup', config)}` to install and build."
+        return f"lsh-core generator failed: {self.detail or f'exit {self.returncode}'}"
 
 
 def check_core_format(source: Path) -> None:
@@ -125,13 +150,13 @@ def run_core_tool(core: CoreSettings, *options: str) -> str:
             capture_output=True,
             encoding="utf-8",
             # This pipe carries JSON and paths, independent of the terminal code page.
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONDONTWRITEBYTECODE": "1"},
         )
     except OSError as exc:
         raise StackConfigError(f"cannot run lsh-core generator at {tool}: {exc}") from exc
     if completed.returncode:
         detail = completed.stderr.strip() or completed.stdout.strip()
-        raise StackConfigError(f"lsh-core generator failed: {detail}")
+        raise CoreToolError(completed.returncode, detail)
     return completed.stdout
 
 
@@ -154,10 +179,36 @@ def core_diagnostics(core: CoreSettings) -> tuple[str, bool]:
         raise StackConfigError(f"Invalid diagnostics from the Core generator: {exc}") from exc
 
 
-def changed_controllers(names: tuple[str, ...], problems: list[str]) -> tuple[str, ...]:
-    """Only the Core can attribute stale output to a specific controller."""
-    lines = {line for problem in problems for line in problem.splitlines()}
-    return tuple(key for key in names if f"stale device: {key}" in lines)
+def stale_controllers(issues: list[str], names: tuple[str, ...]) -> tuple[str, ...]:
+    """Reuse the generator's per-device report. Shared files alone imply a full refresh."""
+    stale = {
+        line.removeprefix("stale device: ") for line in issues if line.startswith("stale device: ")
+    }
+    if not stale or not stale < set(names):
+        return ()
+    return tuple(name for name in names if name in stale)
+
+
+def lock_recovery(config: StackConfig, error: CoreToolError) -> Path | None:
+    """Only diagnose the lock when the Core identifies it as the failing file.
+
+    Parsing without the lock can hide a conflict between an explicit ID and a
+    valid assignment. In that case the user needs the original wiring error.
+    """
+    source = config.core.devices
+    try:
+        settings = tomllib.loads(source.read_text(encoding="utf-8")).get("generator", {})
+        if not isinstance(settings, dict):
+            return None
+        name = settings.get("id_lock_file", "lsh_devices.lock.toml")
+        if not isinstance(name, str) or Path(name).name != name:
+            return None
+        lock = source.with_name(name)
+    except (OSError, ValueError):
+        return None
+    if str(lock.resolve()) in error.detail or f"{name}.schema_version" in error.detail:
+        return lock
+    return None
 
 
 def unbridged_clicks(core: CoreSettings, names: tuple[str, ...]) -> tuple[str, ...]:
@@ -185,10 +236,24 @@ def unbridged_clicks(core: CoreSettings, names: tuple[str, ...]) -> tuple[str, .
 
 def core_file_problems(config: StackConfig) -> list[str]:
     """The Core owns header paths, ID allocation and freshness checks."""
+    return _check_headers(project_core(config))
+
+
+def _check_headers(core: CoreSettings) -> list[str]:
     try:
-        run_core_tool(project_core(config), "--check")
-    except StackConfigError as exc:
-        return [str(exc)]
+        run_core_tool(core, "--check")
+    except CoreToolError as exc:
+        # A Python import error also exits with 1. Only a complete stale
+        # report from the Core is permission to recommend regeneration.
+        lines = exc.detail.splitlines()
+        if (
+            exc.returncode != 1
+            or not lines
+            or not lines[0].startswith("stale: ")
+            or not all(line.startswith(("stale: ", "stale device: ")) for line in lines)
+        ):
+            raise
+        return lines
     return []
 
 
@@ -202,11 +267,7 @@ def _resolve_core_tool(core: CoreSettings) -> Path:
     if candidate is not None:
         return _existing_tool(candidate)
 
-    raise StackConfigError(
-        "cannot find lsh-core generator. Run "
-        f"`{lsh_stack_command()} setup` from the project folder "
-        "to install the generator and build your devices."
-    )
+    raise CoreToolError(None, "cannot find lsh-core generator.")
 
 
 def project_core(config: StackConfig) -> CoreSettings:
@@ -219,10 +280,15 @@ def project_core(config: StackConfig) -> CoreSettings:
     return replace(config.core, tool_project=project)
 
 
-def core_tool_candidate(core: CoreSettings, project: Path | None = None) -> tuple[Path | None, str]:
+def core_tool_candidate(
+    core: CoreSettings,
+    project: Path | None = None,
+    *,
+    preview: configparser.ConfigParser | None = None,
+) -> tuple[Path | None, str]:
     """Resolve the same path for status, read-only validation and generation."""
     project = project or core.tool_project or core.devices.parent
-    pin = pinned_version(project, "lsh-core")
+    pin = pinned_version(project, "lsh-core", preview=preview)
     if pin:
         require_core_version(pin, project / "platformio.ini")
 
@@ -230,6 +296,13 @@ def core_tool_candidate(core: CoreSettings, project: Path | None = None) -> tupl
         tool, label = core.tool, "configured"
     elif env_tool := os.environ.get("LSH_CORE_TOOL"):
         tool, label = expand_home(Path(env_tool), "LSH_CORE_TOOL"), "LSH_CORE_TOOL"
+    elif preview is not None:
+        # setup will install the prospective pin. Ignore obsolete .pio caches,
+        # but check any explicit local generator that will survive the update.
+        source = local_sources(project, preview=preview).get("core")
+        if source is None:
+            return None, "pending installation"
+        tool, label = source / _TOOL_RELATIVE_PATH, "local checkout"
     else:
         tools = installed_lsh_core_tools(project)
         if not tools:
@@ -249,9 +322,9 @@ def installed_lsh_core_tools(project_dir: Path) -> tuple[Path, ...]:
 def _existing_tool(path: Path) -> Path:
     candidate = path.resolve()
     if not candidate.is_file():
-        raise StackConfigError(
+        raise CoreToolError(
+            None,
             f"lsh-core generator not found: {candidate}. "
-            "Correct the explicit tool path ([core].tool or LSH_CORE_TOOL), "
-            f"or remove the override and run `{lsh_stack_command()} setup`."
+            "Correct the explicit tool path ([core].tool or LSH_CORE_TOOL) or remove the override.",
         )
     return candidate

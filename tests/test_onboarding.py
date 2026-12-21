@@ -35,7 +35,7 @@ def _dialog(home: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str]) -> 
     [
         ["", ":quit"],
         ["", "panel", "", "light"],
-        ["", "", "", "light", "R0", "", "wall", "A0", "", "", "", "n"],
+        ["", "", "", "light", "R0", "", "wall", "A0", "", "", "", "", "n"],
     ],
 )
 def test_cancel_before_writing(
@@ -119,6 +119,7 @@ def test_guided_dialog(
         "70000",
         "1883",
         "alice",
+        "n",
         "",
         "y",
     ]
@@ -134,7 +135,9 @@ def test_guided_dialog(
     assert devices["hall"]["buttons"]["entrance"]["short"] == "lamp"
     config = tomllib.loads((home / "lsh_stack.toml").read_text())
     assert config["mqtt"]["codec"] == "json"
-    assert config["bridge"] == {"board": "esp32-c3-devkitm-1", "rx_pin": 5, "tx_pin": 4}
+    assert config["bridge"] == {}
+    local = (home / "bridge/platformio.local.ini").read_text()
+    assert "[hardware]\nboard = esp32-c3-devkitm-1\nrx_pin = 5\ntx_pin = 4" in local
     assert config["broker"] == {
         "host": "localhost",
         "port": 1883,
@@ -142,7 +145,7 @@ def test_guided_dialog(
         "password_env": "LSH_OTA_PASSWORD",
     }
     assert "core list" in (home / "README.md").read_text()
-    overlay = (home / "generated/platformio-core.ini").read_text()
+    overlay = (home / "core/generated/platformio-core.ini").read_text()
     assert "default_envs = core_kitchen" in overlay
     assert "[env:core_hall_debug]" in overlay
     assert "core_panel" not in overlay
@@ -172,14 +175,14 @@ def test_find_board_without_a_catalog_dependency(
     catalog = [board, {**board, "id": "other", "frameworks": ["espidf"]}]
     runner = Mock(side_effect=[OSError(), Mock(stdout=json.dumps(catalog))])
     monkeypatch.setattr(wizard.subprocess, "run", runner)
-    answers = [""] * 10 + ["y", "?c3", "?c3", "?c3", "new-module", "5,4", "", "", "n"]
+    answers = [""] * 10 + ["y", "?c3", "?c3", "?c3", "new-module", "5,4", "", "n", "", "n"]
     assert _dialog(home, monkeypatch, answers) == 0
     output = capsys.readouterr().out
     assert "Install PlatformIO to search" in output
     assert "Could not read" in output
     assert "new-module  Custom C3" in output
     assert "other  Custom C3" not in output
-    assert tomllib.loads((home / "lsh_stack.toml").read_text())["bridge"]["board"] == "new-module"
+    assert "board = new-module" in (home / "bridge/platformio.local.ini").read_text()
 
 
 def test_command_reference() -> None:
@@ -259,7 +262,7 @@ def test_tutorial_from_one_button_to_network_click(
         "LSH_CORE_TOOL", str(ROOT.parent / "lsh-core/tools/generate_lsh_static_config.py")
     )
     home = tmp_path / "my home"
-    assert _dialog(home, monkeypatch, [""] * 13) == 0
+    assert _dialog(home, monkeypatch, [""] * 14) == 0
     monkeypatch.chdir(home)
     monkeypatch.setattr("sys.argv", [str(home / "lsh-stack.pyz")])
     source = Path("lsh_devices.toml")
@@ -315,7 +318,7 @@ def test_open_launcher_in_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert cli.main() == 2
     assert not (tmp_path / "my-home").exists()
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    answers = iter([":quit", "my house", *([""] * 13), "n", "y"])
+    answers = iter([":quit", "my house", *([""] * 14), "n", "n", "y"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     assert cli.main() == 2
     assert cli.main() == 0
@@ -347,7 +350,7 @@ def test_guided_build_uses_installed_launcher(
         _dialog(
             home,
             monkeypatch,
-            ["", "", "", "light", "R0", "", "wall_button", "A0", "", "", "", "", "y"],
+            ["", "", "", "light", "R0", "", "wall_button", "A0", "", "", "", "n", "", "y"],
         )
         == 0
     )
@@ -366,7 +369,7 @@ def test_numbered_bridge_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     """An ordinal can select a controller whose key is itself a yes/no answer."""
     home = tmp_path / "home"
     answers = ["", "n", "y", "yes", ""] + [""] * 14
-    assert _dialog(home, monkeypatch, [*answers, "1", "", "", "::1", "", "", "", "n"]) == 0
+    assert _dialog(home, monkeypatch, [*answers, "1", "", "", "::1", "", "", "n", "", "n"]) == 0
     config = tomllib.loads((home / "lsh_stack.toml").read_text())
     assert config["bridge"]["selected_devices"] == ["n"]
     assert config["broker"]["host"] == "::1"
@@ -385,14 +388,14 @@ def test_guided_controller_key(
     home = tmp_path / "home"
     answers = ["", key, "", "luce", "R0", "", "tasto", "A0", "", ""]
     answers += ["y", "bad id", "-piano--1", "", "", ""] if with_bridge else [""]
-    assert _dialog(home, monkeypatch, [*answers, "", ""]) == 0
+    assert _dialog(home, monkeypatch, [*answers, "n", "", ""]) == 0
     source = home / "core" if with_bridge else home
     device = tomllib.loads((source / "lsh_devices.toml").read_text())["devices"][key]
     assert device["name"] == ("-piano--1" if with_bridge else key)
     readme = (home / "README.md").read_text()
     assert key not in readme
     assert "core list" in readme
-    assert f"custom_lsh_device = {key}" in (home / "generated/platformio-core.ini").read_text()
+    assert f"custom_lsh_device = {key}" in (source / "generated/platformio-core.ini").read_text()
     monkeypatch.chdir(home)
     capsys.readouterr()
     assert cli.main(["core", "list"]) == 0
@@ -405,7 +408,10 @@ def test_guided_controller_key(
     assert key not in listed
 
 
-@pytest.mark.parametrize("conflict", ["core/src", "generated", ".lsh-stack/templates.json"])
+@pytest.mark.parametrize(
+    "conflict",
+    ["core/src", "generated", "core/generated", "bridge/generated", ".lsh-stack/templates.json"],
+)
 def test_scaffold_conflict(tmp_path: Path, conflict: str) -> None:
     """Discover invalid parent paths and occupied manifests before creating the project."""
     occupied = tmp_path / conflict

@@ -3,15 +3,15 @@
 Run these commands from the corresponding repository root. Firmware builds and
 hardware-dependent checks have separate entry points.
 
-| Repository                                                                              | Local checks                                                                                                                                                                                                                                            |
-| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| labo-smart-home                                                                         | `npm run check` for the launcher and demo, then `npm run smoke:firmware` for real starter builds                                                                                                                                                        |
-| lsh-bridge                                                                              | `npm run check`, then `pio test -e native_json -e native_msgpack -e native_runtime -e native_runtime_msgpack` and `python3 tools/update_lsh_protocol.py --check`. Firmware runs build the pinned standalone project and two or all six stable profiles. |
-| lsh-core                                                                                | `npm run check` and `python3 tools/update_lsh_protocol.py --check`. CI also builds and statically checks the public examples.                                                                                                                           |
-| lsh-protocol                                                                            | `python3 tools/generate_lsh_protocol.py --check`, `python3 -m unittest discover -s tests` (requires msgpack and jsonschema), and `python3 tools/check_consumer_drift.py` with the three consumers checked out alongside it                              |
-| labo-smart-home-coordinator, homie-home-assistant-discovery, and both Node-RED packages | `npm run check` in each repository                                                                                                                                                                                                                      |
-| homie-esp8266                                                                           | Use the Makefile targets for the feature under test, including `make python-check` for the OTA updater. The PlatformIO workflow defines the firmware matrix and host-test prerequisites.                                                                |
-| async-mqtt-client                                                                       | `sh tests/host/run.sh` for transport regressions. CI also checks the package and builds two board profiles on the short path, three on full runs.                                                                                                       |
+| Repository                                                                              | Local checks                                                                                                                                                                                                                                                                                |
+| --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| labo-smart-home                                                                         | `npm run check` for the launcher and demo, then `npm run smoke:firmware` for real starter builds                                                                                                                                                                                            |
+| lsh-bridge                                                                              | `npm run check`, then `pio test -e native_json -e native_msgpack -e native_runtime -e native_runtime_msgpack` and `python3 tools/update_lsh_protocol.py --protocol-root vendor/lsh-protocol --check`. Firmware runs build the pinned standalone project and two or all six stable profiles. |
+| lsh-core                                                                                | `npm run check` and `python3 tools/update_lsh_protocol.py --protocol-root vendor/lsh-protocol --check`. CI also builds and statically checks the public examples.                                                                                                                           |
+| lsh-protocol                                                                            | `python3 tools/generate_lsh_protocol.py --check`, `python3 -m unittest discover -s tests` (requires msgpack and jsonschema), and `python3 tools/check_consumer_drift.py` with the three consumers checked out alongside it                                                                  |
+| labo-smart-home-coordinator, homie-home-assistant-discovery, and both Node-RED packages | `npm run check` in each repository                                                                                                                                                                                                                                                          |
+| homie-esp8266                                                                           | Use the Makefile targets for the feature under test, including `make python-check` for the OTA updater. The PlatformIO workflow defines the firmware matrix and host-test prerequisites.                                                                                                    |
+| async-mqtt-client                                                                       | `sh tests/host/run.sh` for transport regressions. CI also checks the package and builds two board profiles on the short path, three on full runs.                                                                                                                                           |
 
 ## How much CI runs
 
@@ -36,11 +36,18 @@ and 24, including installed-package checks on Node 18 and 20 in the quality job.
 documentation edits use `check:docs` and still build and inspect the shipped package and
 its links. Tags and uncertain diffs always run the full checks.
 
-With sibling checkouts, run `python scripts/maintain_packages.py` in `labo-smart-home`
-to compare common packaging helpers and CI jobs. Change the Coordinator copy first. Use
-`--sync` to propagate those sections, then review the diffs. The comment
-`End of shared package checks` marks the boundary. Editor tests, release archives and
-publishing stay local to each package. Each repository also works independently.
+Run `python scripts/maintain_packages.py` in `labo-smart-home` to compare the
+Coordinator with one or more adjacent packages. The report lists present and missing
+packages. Use `--require-all` when maintaining all four together. Either checkout name
+works for the Discovery node (`node-red-contrib-homie-home-assistant-discovery` or
+`node-red-contrib-homie-ha-discovery`). Two distinct copies or a mismatched package name
+stop the comparison.
+
+Change the Coordinator copy first. Review the report and use the full `--sync` option to
+copy `package-tools.mjs`, `package-manifest.mjs` and the workflow up to
+`End of shared package checks`. Check the resulting diffs. The tool verifies all
+boundaries before writing. Editor tests, release archives and publishing stay local to
+each package. Each repository also works independently.
 
 ## Images
 
@@ -81,16 +88,22 @@ ID lock and the untouched binary, and verifies the network files. Uploads are pr
 only. To check unpublished firmware with sibling checkouts set
 `LSH_LOCAL_REPOSITORIES_ROOT` to their parent directory first.
 
-Install Mosquitto to include the isolated loopback broker tests in `npm run check`. CI
-installs it automatically. These tests cover retained replies, a disconnected controller
-and a stale published state. The same check parses the command reference, checks local
-Markdown links and runs the demo. When editing onboarding commands, update this test and
-the generated project guide together.
+Install Mosquitto to include the isolated loopback broker tests in `npm run check`.
+Linux CI runs the primary checks on Python 3.12 alongside the Python 3.11 tests on the
+same runner. CI precompiles the sibling Core tools once per interpreter so repeated
+read-only generator calls can reuse the bytecode. Each suite has a separate environment,
+test cache, PlatformIO directory and log. Both must pass before the example checks and
+firmware job. CI verifies that PlatformIO is present and installs Mosquitto. The broker
+tests cover retained replies, a disconnected controller and a stale published state. The
+same check parses the command reference, checks local Markdown links and runs the demo.
+When editing onboarding commands, update this test and the generated project guide
+together.
 
-Tag and manual **CI & Release** runs test a moved project on Windows. A manual run
-executes the full checks even when you select a tag. Only a version tag push can start
-publication. The portable test uses a real archive, runs without PlatformIO and compares
-the lock before and after expansion. On Linux it runs in the regular suite.
+Tag and manual **CI & Release** runs test a moved project on Windows. A manual run also
+checks portability on macOS. The manual workflow executes the full checks even when you
+select a tag. Only a version tag push can start publication. The portable test uses a
+real archive, runs without PlatformIO and compares the lock before and after expansion.
+On Linux it runs in the regular suite.
 
 ### Check the Coordinator and Node-RED together
 
@@ -103,10 +116,14 @@ cd ../labo-smart-home-coordinator
 npm ci
 npm run build
 archive=$(npm pack --ignore-scripts --silent)
-npm --prefix ../node-red-contrib-lsh-logic install --ignore-scripts --no-save "$PWD/$archive"
+trial=$(mktemp -d)
+git -C ../node-red-contrib-lsh-logic archive HEAD | tar -xf - -C "$trial"
+npm --prefix "$trial" install --ignore-scripts --save "$PWD/$archive"
+npm --prefix "$trial" ls --depth=0 labo-smart-home-coordinator
+diff -qr dist "$trial/node_modules/labo-smart-home-coordinator/dist"
 cd ../labo-smart-home
 LSH_COORDINATOR_CLI="$PWD/../labo-smart-home-coordinator/dist/cli.js" \
-LSH_LOGIC_ROOT="$PWD/../node-red-contrib-lsh-logic" \
+LSH_LOGIC_ROOT="$trial" \
 uv run --locked python scripts/check_examples.py
 ```
 
@@ -116,9 +133,11 @@ launcher and omit both environment variables.
 
 For a proposed cross-repository change, use **Actions → Candidate compatibility**.
 Supply full commit SHAs for Core, Coordinator and LSH Logic. The job installs the actual
-candidate tarball in the wrapper and compares the installed files. It runs the whole LSH
-Logic suite, including the three editor imports and the JSON and MessagePack
-network-click scenarios. Ordinary CI uses the pinned Core and locked Coordinator.
+candidate tarball in a temporary copy of the wrapper and checks its installed version
+and compiled files. A different candidate version never changes the release pin. It runs
+the whole LSH Logic suite, including the three editor imports and the JSON and
+MessagePack network-click scenarios. Ordinary CI uses the pinned Core and locked
+Coordinator.
 
 ## Try a Node-RED node
 

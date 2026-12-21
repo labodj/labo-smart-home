@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from lsh_stack_config import cli, standalone
+from lsh_stack_config import cli, cli_runtime
 from lsh_stack_config.core_inputs import BUILD_NOTE, build_note, wiring_hashes
+from lsh_stack_config.platformio_utils import CORE_INI, target_script
 
 TOOL = Path(__file__).resolve().parents[2] / "lsh-core/tools/generate_lsh_static_config.py"
 
@@ -18,7 +19,7 @@ TOOL = Path(__file__).resolve().parents[2] / "lsh-core/tools/generate_lsh_static
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Start with two local controllers using the same inputs on different boards."""
-    monkeypatch.setenv("LSH_CORE_TOOL", str(TOOL))
+    monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
     answers = iter(
         [
             "",
@@ -43,11 +44,14 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
             "",
             "",
             "",
+            "",
+            "n",
         ]
     )
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     root = tmp_path / "my home"
     assert cli.main(["new", str(root)]) == 0
+    monkeypatch.setenv("LSH_CORE_TOOL", str(TOOL))
     monkeypatch.chdir(root)
     return root
 
@@ -127,7 +131,7 @@ def test_only_network_controllers_need_matching_serial_flags(home: Path) -> None
     source.write_text(original + "\n[serial]\nbridge_baud = 115200\n")
     assert cli.main(["bridge", "add", "hall"]) == 0
     assert cli.main(["generate"]) == 0
-    flags = home / "generated/platformio-bridge.ini"
+    flags = home / "bridge/generated/platformio-bridge.ini"
     assert "CONFIG_ARDCOM_SERIAL_BAUD=115200U" in flags.read_text()
 
 
@@ -211,7 +215,7 @@ def test_independent_serial_receivers(
     assert cli.main(["bridge", "add"]) == 0
     assert cli.main(["generate"]) == 0
     output = home / "generated"
-    flags = output / "platformio-bridge.ini"
+    flags = home / "bridge/generated/platformio-bridge.ini"
     for macro in (
         "MAX_RX_BYTES_PER_LOOP",
         "MSGPACK_FRAME_IDLE_TIMEOUT_MS",
@@ -278,7 +282,7 @@ def test_core_header_freshness_after_expansion(home: Path) -> None:
     assert _snapshot(home) == before
     assert cli.main(["generate"]) == 0
     assert cli.main(["doctor", "--strict"]) == 0
-    (home / "generated/platformio-bridge.ini").unlink()
+    (home / "bridge/generated/platformio-bridge.ini").unlink()
     assert cli.main(["check", "--generated"]) == 2
 
 
@@ -363,7 +367,7 @@ def test_local_lifecycle(home: Path, capsys: pytest.CaptureFixture[str]) -> None
     assert cli.main(["check", "--generated"]) == 0
     assert cli.main(["doctor", "--strict"]) == 0
     assert (home / "lsh_devices.lock.toml").exists()
-    assert list((home / "generated").iterdir()) == [home / standalone.OVERLAY]
+    assert set((home / "generated").iterdir()) == {home / CORE_INI, home / target_script(CORE_INI)}
     before = _snapshot(home)
     assert cli.main(["generate"]) == 0
     assert before == _snapshot(home)
@@ -373,7 +377,7 @@ def test_cached_build_advice(
     home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """PlatformIO may preserve the original firmware date on a cache hit."""
-    monkeypatch.setattr(standalone, "platformio_invocation", lambda: ["platformio"])
+    monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: ["platformio"])
     assert cli.main(["generate"]) == 0
     for key in ("hall", "kitchen"):
         path = home / f".pio/build/core_{key}/firmware.hex"
@@ -383,7 +387,7 @@ def test_cached_build_advice(
     capsys.readouterr()
     assert cli.main(["status"]) == 0
     stale = capsys.readouterr().out
-    assert "core build --all" in stale
+    assert "core build kitchen hall" in stale
     assert "cache" in stale
     assert " setup" not in stale
     for path in (home / ".pio/build").glob("*/firmware.hex"):
@@ -410,7 +414,6 @@ def test_status_tracks_each_built_core(
     connected: bool,
 ) -> None:
     """Regeneration is not compilation. Only a built HEX satisfies a local edit."""
-    monkeypatch.setattr(standalone, "platformio_invocation", lambda: ["platformio"])
     monkeypatch.setattr(
         "lsh_stack_config.cli_runtime.platformio_invocation", lambda: ["platformio"]
     )
@@ -508,7 +511,7 @@ def test_lost_ids(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
 def test_stale_local_files(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A valid configuration and a missing output are two independent results."""
     assert cli.main(["generate"]) == 0
-    path = home / standalone.OVERLAY
+    path = home / CORE_INI
     path.write_text(path.read_text() + "\n[env:stale]\n")
     before = _snapshot(home)
     capsys.readouterr()
@@ -541,6 +544,8 @@ def test_local_check_invalid_pin(home: Path) -> None:
         "bridge/src/main.cpp",
         "generated/node-red-flow.json",
         "generated/platformio-core.ini",
+        "generated/platformio-core-targets.py",
+        "bridge/generated/platformio-bridge-targets.py",
         "generated/bridge-verify.py",
         "bridge",
         ".lsh-stack/templates.json",
@@ -604,7 +609,6 @@ def test_status_without_tools(
 ) -> None:
     """Read-only hints work offline. Setup does not claim success without PlatformIO."""
     monkeypatch.setenv("LSH_CORE_TOOL", str(home / "missing.py"))
-    monkeypatch.setattr(standalone, "platformio_invocation", lambda: None)
     monkeypatch.setattr("lsh_stack_config.cli_runtime.platformio_invocation", lambda: None)
     before = _snapshot(home)
     assert cli.main(["status"]) == 0
@@ -646,8 +650,8 @@ def test_status_without_tools(
         ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TIMEOUT_MS = false", "boolean"),
         ('[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TIMEOUT_MS = "0U"', "conflicts"),
         ("[bridge.defines]\nCONFIG_MQTT_COMMAND_QUEUE_CAPACITY = 256", "1..255"),
-        ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TX_PIN = 16", "bridge.tx_pin"),
-        ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_RX_PIN = -1", "bridge.rx_pin"),
+        ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_TX_PIN = 16", "platformio.local.ini"),
+        ("[bridge.defines]\nCONFIG_ARDCOM_SERIAL_RX_PIN = -1", "platformio.local.ini"),
         ('[broker]\nhost = "localhost:1883"', "port"),
         (
             '[bridge]\nbuild_flags = ["-D", "CONFIG_ARDCOM_SERIAL_TIMEOUT_MS=0"]',
@@ -677,27 +681,23 @@ def test_bad_deployment_rejected_before_output(
 
 
 @pytest.mark.parametrize(
-    ("hardware", "message"),
-    [
-        ('board = "esp32 s3"', "board ID"),
-        ('board = "esp32-s3-devkitc-1"', "rx_pin"),
-        ("rx_pin = 4", "tx_pin"),
-        ("rx_pin = 4\ntx_pin = 4", "different"),
-        ("rx_pin = -1\ntx_pin = 5", "rx_pin"),
-        ("rx_pin = 4\ntx_pin = true", "tx_pin"),
-    ],
+    "hardware",
+    ['board = "esp32-s3-devkitc-1"', "rx_pin = 4", "tx_pin = 5", "rx_pin = 4\ntx_pin = 5"],
 )
 def test_manual_bridge_hardware(
-    tmp_path: Path, hardware: str, message: str, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, hardware: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Validate hand-entered IDs and explicit serial pins before generation."""
+    """Refuse legacy TOML hardware until it has been moved explicitly."""
     assert cli.main(["new", str(tmp_path), "--bridge"]) == 0
     source = tmp_path / "lsh_stack.toml"
     source.write_text(
         f'schema_version = 3\n[core]\ndevices = "core/lsh_devices.toml"\n[bridge]\n{hardware}\n'
     )
     assert cli.main(["check", "--config", str(source)]) == 2
-    assert message in capsys.readouterr().err
+    error = capsys.readouterr().err
+    assert "platformio.local.ini" in error
+    assert "[hardware]" in error
+    assert "board without quotes" in error
 
 
 def test_explicit_topology_of_expanded_project(home: Path, tmp_path: Path) -> None:
@@ -713,7 +713,7 @@ def test_explicit_topology_of_expanded_project(home: Path, tmp_path: Path) -> No
     assert before == _snapshot(home)
     nested = str(other / "core/lsh_devices.toml")
     assert cli.main(["bridge", "list", "--config", nested]) == 0
-    assert not (other / "core/generated").exists()
+    assert (other / "core" / CORE_INI).is_file()
 
 
 @pytest.mark.parametrize(

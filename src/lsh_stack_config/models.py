@@ -136,11 +136,8 @@ class BrokerSettings:
 
 @dataclass(frozen=True)
 class BridgeSettings:
-    """One board and pin pair for the shared firmware, with optional per-device targets."""
+    """Shared firmware constraints and optional per-device deployment targets."""
 
-    board: str | None = None
-    rx_pin: int | None = None
-    tx_pin: int | None = None
     max_rx_bytes_per_loop: int | None = None
     msgpack_frame_idle_timeout_ms: int | None = None
     bootstrap_request_interval_ms: int | None = None

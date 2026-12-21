@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import shutil
 import sys
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from .cli_runtime import (
@@ -17,9 +18,54 @@ from .errors import StackConfigError
 from .launcher import lsh_stack_command
 from .models import BridgeProfileSettings, JsonObject, StackConfig
 from .operations import bridge_profile_groups, prepare_bridge_files, selected_devices
+from .ota_batch import firmware_image
 from .paths import DEFAULT_OUTPUT_DIR
-from .render import generated_file_problems
+from .platformio_utils import build_directory
+from .project_inputs import Snapshot, project_snapshot
+from .render import STACK_OUTPUTS, generated_file_problems
 from .render_common import bridge_build_env, bridge_devices, bridge_label, mqtt_device_name
+
+
+@dataclass(frozen=True, repr=False)
+class _Deployment:
+    """Keep the original destinations and one password prompt across all profiles."""
+
+    config: StackConfig
+    stack: JsonObject
+    files: Snapshot
+    env: dict[str, str] | None
+    outcomes: dict[str, str] = field(default_factory=dict)
+
+    def check_current(self) -> None:
+        try:
+            if not self.files or project_snapshot(self.config) == self.files:
+                return
+        except (OSError, ValueError, StackConfigError) as exc:
+            raise StackConfigError("OTA deployment changed. Review and retry.") from exc
+        raise StackConfigError("OTA deployment changed. Review and retry.")
+
+
+def _prepare_deployment(config: StackConfig, stack: JsonObject, *, dry_run: bool) -> _Deployment:
+    if dry_run:
+        return _Deployment(config, stack, {}, None)
+    output = config.path.parent / DEFAULT_OUTPUT_DIR
+    before = project_snapshot(config)
+    prepare_bridge_files(config, stack)
+    files = project_snapshot(config)
+    for path in (config.path, config.core.devices):
+        if files[path] != before[path]:
+            raise StackConfigError(f"OTA deployment changed at {path}. Review and retry.")
+    for name in (
+        STACK_OUTPUTS.settings,
+        STACK_OUTPUTS.updater,
+        STACK_OUTPUTS.verifier,
+        STACK_OUTPUTS.export,
+    ):
+        path = output / name
+        if not path.is_file():
+            raise StackConfigError(f"Missing {path}. Run setup first.")
+    env = subprocess_env_with_ota_password(output / STACK_OUTPUTS.settings, dry_run=False)
+    return _Deployment(config, stack, files, env)
 
 
 def update(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> int:
@@ -36,37 +82,39 @@ def update(args: argparse.Namespace, config: StackConfig, stack: JsonObject) -> 
             raise StackConfigError(f"bridge profile {profile.name} has ota = false.")
     if args.verify and not args.dry_run and not shutil.which("uv"):
         raise StackConfigError("ota --verify requires uv to run the MQTT probe.")
+    deployment = _prepare_deployment(config, stack, dry_run=args.dry_run)
     failed = False
-    for profile, devices in groups.items():
-        if _ota_profile(args, config, stack, profile, devices):
-            if args.verify:
-                return 1
-            failed = True
+    deployment.outcomes.update(dict.fromkeys(targets, "not sent"))
+    try:
+        for profile, devices in groups.items():
+            deployment.check_current()
+            if _ota_profile(args, deployment, profile, devices):
+                if args.verify:
+                    return 1
+                failed = True
+    finally:
+        sys.stdout.write("OTA summary:\n")
+        for device, state in deployment.outcomes.items():
+            sys.stdout.write(f"- {device}: {state}\n")
     return int(failed)
 
 
 def _ota_profile(
     args: argparse.Namespace,
-    config: StackConfig,
-    stack: JsonObject,
+    deployment: _Deployment,
     profile: BridgeProfileSettings,
     targets: list[str],
 ) -> int:
     """Build one compatible firmware and send it only to its prevalidated device group."""
+    config, stack = deployment.config, deployment.stack
     output_dir = config.path.parent / DEFAULT_OUTPUT_DIR
     bridge_project = _bridge_project(config)
     build_env = bridge_build_env(config, profile)
     labels = [bridge_label(stack, key) for key in targets]
     sys.stdout.write(f"OTA targets: {', '.join(labels)}; profile: {profile.name} ({build_env})\n")
-    firmware = bridge_project / ".pio" / "build" / build_env / "firmware.bin"
-    ota_script = output_dir / "bridge-ota.py"
-    ota_config = output_dir / "bridge-ota.json"
-    env = None
-    if not args.dry_run:
-        prepare_bridge_files(config, stack)
-        if not ota_script.is_file() or not ota_config.is_file():
-            raise StackConfigError("generated bridge OTA files are missing; run setup first.")
-        env = subprocess_env_with_ota_password(ota_config, dry_run=False)
+    firmware = build_directory(bridge_project) / build_env / "firmware.bin"
+    ota_script = output_dir / STACK_OUTPUTS.updater
+    ota_config = output_dir / STACK_OUTPUTS.settings
 
     build_result = run_or_print(
         [
@@ -82,30 +130,28 @@ def _ota_profile(
         dry_run=args.dry_run,
     )
     if build_result != 0:
+        deployment.outcomes.update(dict.fromkeys(targets, f"build FAILED ({build_result})"))
         return build_result
 
-    if not args.dry_run and not firmware.is_file():
-        raise StackConfigError(f"firmware not found: {firmware}")
-
-    failures = 0
-    outcomes = []
-    for device in targets:
-        command = _bridge_ota_command_args(
-            ota_script=ota_script,
-            ota_config=ota_config,
-            device=mqtt_device_name(stack, device),
-            firmware=firmware,
-        )
-        result, state = _upload_and_verify(args, command, ota_config, device, env)
-        if result:
-            failures += 1
-        outcomes.append(f"- {device}: {state}")
-        if args.verify and result:
-            break
-
-    sys.stdout.write("OTA summary:\n" + "\n".join(outcomes) + "\n")
-
-    return 1 if failures else 0
+    deployment.check_current()
+    failed = False
+    with firmware_image(firmware, dry_run=args.dry_run) as image:
+        for device in targets:
+            if not image.current():
+                raise StackConfigError("OTA firmware changed. Review the build and retry.")
+            command = _bridge_ota_command_args(
+                ota_script=ota_script,
+                ota_config=ota_config,
+                device=mqtt_device_name(stack, device),
+                firmware=image.path,
+            )
+            result, state = _upload_and_verify(args, command, ota_config, device, deployment)
+            deployment.outcomes[device] = state
+            if result:
+                failed = True
+                if args.verify:
+                    break
+    return int(failed)
 
 
 def _verify_command(ota_config: Path, device: str, mode: str) -> list[str]:
@@ -162,15 +208,19 @@ def _upload_and_verify(
     command: list[str],
     ota_config: Path,
     device: str,
-    env: dict[str, str] | None,
+    deployment: _Deployment,
 ) -> tuple[int, str]:
     """Report upload and post-boot failures separately so operators know which step failed."""
-    result = run_or_print(command, dry_run=args.dry_run, env=env)
+    deployment.check_current()
+    deployment.outcomes[device] = "upload interrupted, check device"
+    result = run_or_print(command, dry_run=args.dry_run, env=deployment.env)
     if result:
         return result, f"FAILED ({result}) during upload"
     if args.verify:
+        deployment.outcomes[device] = "upload OK, verification pending"
+        deployment.check_current()
         verify_command = _verify_command(ota_config, device, args.verify)
-        result = run_or_print(verify_command, dry_run=args.dry_run, env=env)
+        result = run_or_print(verify_command, dry_run=args.dry_run, env=deployment.env)
         if result:
             return result, f"upload OK, verification FAILED ({result})"
     if args.dry_run:

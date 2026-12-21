@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 
 from .errors import StackConfigError
 from .models import StackConfig
-from .platformio_utils import path_for_platformio
+from .platformio_utils import template_config
 from .scaffold_templates import (
     BRIDGE_MAIN_TEMPLATE,
     BRIDGE_PLATFORMIO_TEMPLATE,
@@ -38,10 +38,7 @@ def template_files(config: StackConfig) -> dict[Path, str]:
         {}
         if config.platformio.uses_project_envs
         else {
-            core / "platformio.ini": CORE_PLATFORMIO_TEMPLATE.replace(
-                "../generated/platformio-core.ini",
-                path_for_platformio(root / "generated/platformio-core.ini", core),
-            ),
+            core / "platformio.ini": CORE_PLATFORMIO_TEMPLATE,
             core / "scripts/lsh_core_bootstrap.py": CORE_BOOTSTRAP_SCRIPT_TEMPLATE,
             core / "src/main.cpp": CORE_MAIN_TEMPLATE,
         }
@@ -50,10 +47,7 @@ def template_files(config: StackConfig) -> dict[Path, str]:
         return files
     return {
         **files,
-        bridge / "platformio.ini": BRIDGE_PLATFORMIO_TEMPLATE.replace(
-            "../generated/platformio-bridge.ini",
-            path_for_platformio(root / "generated/platformio-bridge.ini", bridge),
-        ),
+        bridge / "platformio.ini": BRIDGE_PLATFORMIO_TEMPLATE,
         bridge / "src/main.cpp": BRIDGE_MAIN_TEMPLATE,
     }
 
@@ -147,6 +141,15 @@ def update_templates(config: StackConfig, *, action: str) -> int:
             conflicts += 1
     if action != "apply":
         return 1 if changes or conflicts else 0
+    # Generator discovery also uses our atomic file helpers through development.
+    from .core_export import core_tool_candidate  # noqa: PLC0415
+
+    project = config.platformio.core_project or config.core.devices.parent
+    replacement = next(
+        (text for path, _, text in changes if path == project / "platformio.ini"), None
+    )
+    preview = template_config(project, replacement) if replacement is not None else None
+    core_tool_candidate(config.core, project, preview=preview)
     backup = root / ".lsh-stack/backups" / datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
     for path, current, desired in changes:
         copy = backup / path.relative_to(root)

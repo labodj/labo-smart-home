@@ -41,48 +41,47 @@ hardware. This example uses a Controllino Maxi.
    [lsh-stack.pyz](https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz)
    in an empty folder. Open a terminal there. In VS Code, open the folder and choose
    **Terminal → New Terminal**.
-3. Start the guided setup. On Windows you can use `py` in place of `python`. On macOS
-   and Linux you may need `python3`.
+3. Start the guided setup with the command for your computer.
 
-```bash
-python lsh-stack.pyz new my-home
-```
+| System               | Command                             |
+| -------------------- | ----------------------------------- |
+| Linux or macOS       | `python3 lsh-stack.pyz new my-home` |
+| Windows (PowerShell) | `py -3 lsh-stack.pyz new my-home`   |
 
 For this example, press Enter to keep the defaults and confirm creation. For a real
 board, check the pins against your wiring. Use `:back` to change an answer or `:quit` to
 cancel before creating files.
 
-| Step                 | Example                             |
-| -------------------- | ----------------------------------- |
-| Controller           | `panel` on a Controllino Maxi       |
-| Relay                | `light` on R0                       |
-| Button               | `wall_button` on A0                 |
-| Short press          | Toggle `light`                      |
-| Add an ESP32 Bridge? | Leave at **no** for local operation |
+| Step                 | Example                                                                             |
+| -------------------- | ----------------------------------------------------------------------------------- |
+| Controller           | `panel` on a Controllino Maxi                                                       |
+| Relay                | `light` on R0                                                                       |
+| Button               | `wall_button` on A0                                                                 |
+| Short press          | Toggle `light`                                                                      |
+| Add an ESP32 Bridge? | Leave at **no** for local operation. ESP32-S3 is the suggested board if you opt in. |
 
-At **Build the firmware now?** type `y` and press Enter. The first build downloads the
-libraries. If you skipped compilation, run these commands from the folder where you
-started.
-
-```bash
-cd my-home
-python lsh-stack.pyz setup
-python lsh-stack.pyz explain panel
-```
+Confirm creation. Type `y` to compile now or press Enter to defer the build. If you
+defer, you can still install the Core generator and prepare files. The last two lines
+show how to enter the project and run its own launcher. Keep that copy. The terminal
+prints the final wiring for each controller. After a manual change use `explain panel`
+with your local key to see the current action.
 
 Look for `my-home/.pio/build/core_panel/firmware.hex`. A build leaves the board
 untouched. [Try the button on the controller](./GETTING_STARTED.md#test-the-core). You
 can stop here. Keep `lsh_devices.toml` (your wiring and actions) and
 `lsh_devices.lock.toml` (the IDs assigned to buttons and outputs) together.
 
-**Coming back later?** Run `python lsh-stack.pyz` in the project folder to see its
-status. Outside a project the same command opens the wizard in a terminal. See
-[commands](./COMMANDS.md) and [maintenance](./GETTING_STARTED.md#change-a-switch).
+**Coming back later?** Run `python3 lsh-stack.pyz` (Windows `py -3 lsh-stack.pyz`) in
+the project folder. Review the recommended command and its targets before confirming. If
+everything is current, the launcher exits without a prompt. Outside a project it starts
+the wizard in a terminal. See [commands](./COMMANDS.md) and
+[maintenance](./GETTING_STARTED.md#change-a-switch).
 
 ### Prefer to skip the wizard?
 
-For a ready-made local project, run `python lsh-stack.pyz new my-home --core`. Replace
-`--core` with `--bridge` to include the optional ESP32 network adapter.
+For a ready-made local example, append `--core` to the command above. Use `--bridge` to
+include the ESP32 network adapter. For local development, `--annotated` includes
+commented configuration options in the editable files.
 
 Already use PlatformIO?
 [Pick a standalone project](./GETTING_STARTED.md#other-starting-points) for Controllino

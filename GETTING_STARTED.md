@@ -12,8 +12,8 @@ something on another device.
 Follow the [Quick Start](./README.md#quick-start) with Python 3.11+ and PlatformIO Core.
 Downloads need an internet connection. You can complete this part at your desk with the
 boards unplugged. The rest of this guide assumes you are inside `my-home/` with its
-local `lsh-stack.pyz`. On Windows, substitute `py` for `python` if needed. On macOS and
-Linux use `python3` if necessary. From a source checkout you can
+local `lsh-stack.pyz`. In shell examples replace `python` with the Python command that
+works on your computer. From a source checkout you can
 [build the same launcher](./QUALITY_GATE.md#build-a-launcher-from-source). For a project
 you already have, go directly to [changing a switch](#change-a-switch).
 
@@ -48,9 +48,17 @@ Python, check the interpreter used by PlatformIO as well.
 4. Press Enter to stay local. To add a Bridge to every controller, type `y`. With
    several controllers, enter their names or the displayed numbers separated by commas,
    for example `1,3`. Only these need a Homie ID. Choose the
-   [board and UART pins](./STACK_CONFIG.md#choose-an-esp32) for the Bridge. The optional
-   broker settings are for verification and updates. Provision each ESP32 separately.
-5. Confirm creation and accept the build, or run `python lsh-stack.pyz setup` later.
+   [board and UART pins](./STACK_CONFIG.md#choose-an-esp32) for the Bridge. The
+   suggested board is an ESP32-S3. The optional broker settings are for verification and
+   updates. Provision each ESP32 separately.
+5. Choose whether to include commented development options. Confirm creation. Build now
+   or defer compilation. You can still prepare the files if PlatformIO can install the
+   Core generator. Without it, the terminal shows the declared wiring. When it is
+   installed, the generator resolves the actions. Check the final mapping against your
+   wiring before any USB upload.
+6. To resume, copy the folder and launcher commands printed at the end. The launcher
+   proposes one local step for this project. Press Enter to decline. Use `commands` to
+   see more choices. Edit the saved files to change an existing project.
 
 ### Check the build
 
@@ -146,9 +154,12 @@ toolchain.
 1. **Save the whole project folder**, including hidden files. Keep the original
    `lsh-stack.pyz`, `lsh_devices.toml` and `lsh_devices.lock.toml` together with
    `platformio.ini`, `src/`, `include/`, build scripts and custom profiles. Keep
-   `lsh_stack.toml`, `core/`, `bridge/` and `generated/` when present. Protect any local
-   credentials. A light backup can omit `.pio/` and `.build_cache/` if the package
-   downloads will still be available.
+   `lsh_stack.toml`, `core/`, `bridge/` and all `generated/` directories when present.
+   Save `bridge/platformio.local.ini` with the board and both UART pins. Protect any
+   local credentials. A light backup can omit `.pio/` and `.build_cache/` if the package
+   downloads will still be available. See
+   [copying one project](./STACK_CONFIG.md#generated-files) to work with just a Core or
+   Bridge.
 2. **Preserve the version information.** The hidden `.lsh-stack/` folder holds template
    metadata. After a successful setup, `build.txt` there records the launcher, Python,
    PlatformIO and available package versions. The note does not contain the tools

@@ -16,7 +16,8 @@ files the launcher created. Paths are relative to `lsh_stack.toml`. Use
 | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | Relays, buttons, actions, timers or serial protocol | [Core wiring file](https://github.com/labodj/lsh-core/blob/main/docs/static-toml-config.md)                           |
 | The controller file path                            | `[core]` in `lsh_stack.toml`. Use `devices = "core/lsh_devices.toml"` or `"lsh_devices.toml"` when expanded in place. |
-| Board, UART pins and connected controllers          | `[bridge]`                                                                                                            |
+| ESP32 board and UART pins                           | `[hardware]` in `bridge/platformio.local.ini`                                                                         |
+| Connected controllers and shared Bridge options     | `[bridge]` in `lsh_stack.toml`                                                                                        |
 | Network topics and payloads                         | `[mqtt]`                                                                                                              |
 | Distributed actions                                 | `[[network_clicks]]`, `[coordinator]` and optionally `[node_red]`                                                     |
 | Access to live devices for checks or OTA            | `[broker]`                                                                                                            |
@@ -45,21 +46,23 @@ use that same public ID when provisioning the ESP32.
 
 ## Choose an ESP32
 
-In the wizard type a PlatformIO board ID, or try `?s3` to search boards in installed
-platforms. The search is optional. You can paste an ID directly. In an existing project
-edit the same three values under `[bridge]`.
+The wizard suggests an ESP32-S3. Press Enter to accept it, type another PlatformIO board
+ID or try `?s3` to search installed platforms. For an existing installation edit
+`bridge/platformio.local.ini` beside the Bridge's `platformio.ini`. Use an unquoted
+board ID and two distinct decimal pin numbers.
 
-```toml
-[bridge]
-board = "esp32dev"
+```ini
+[hardware]
+board = esp32-s3-devkitc1-n16r2
 rx_pin = 16
 tx_pin = 17
 ```
 
-These are the example board's Arduino pin numbers **on the ESP32**. Check your module's
-pinout and [serial interface](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface).
-Other boards require both pins. Choose two distinct pins available on your module, with
-TX capable of output. A successful build cannot check your PCB, flash, PSRAM or other
+Rebuild the Bridge directly in PlatformIO. Both release and debug read these values on
+each build. These are Arduino pin numbers **on the ESP32**. Check your module's pinout
+and [serial interface](./HARDWARE_OVERVIEW.md#controller-to-bridge-interface). Other
+boards require both pins. Choose two distinct pins available on your module, with TX
+capable of output. A successful build cannot check your PCB, flash, PSRAM or other
 peripherals sharing those pins.
 
 Use a Wi-Fi board supported by the selected Arduino platform. The starter pins
@@ -85,8 +88,17 @@ bootstrap_request_interval = "500ms"
 The receive budget defaults to the Bridge buffer or frame size. The idle limit is the
 maximum gap inside an incomplete MsgPack frame. The first synchronization request is
 immediate. The Bridge repeats it every 500 ms by default. Core retry timing is separate.
-Both Bridge durations accept 1 to 2,147,483,647 ms with a unit. This leaves enough time
-to detect expiration even when the 32-bit clock wraps between loop iterations.
+Both duration fields above accept 1 to 2,147,483,647 ms with a unit. This leaves enough
+time to detect expiration even when the 32-bit clock wraps between loop iterations.
+
+Use `[bridge.defines]` for numeric firmware overrides in milliseconds. For example,
+`CONFIG_STATE_RECONCILE_INTERVAL_MS = 60000` checks for a fresh state after a minute
+without a valid state report. See the
+[Bridge build options](https://github.com/labodj/lsh-bridge/blob/main/docs/compile-time-configuration.md)
+for the timers supported by your installed library. The starter stops the build if you
+request independent reply, UART or MQTT retry timers and the selected Bridge does not
+implement them. Check `dev status` and the library version reported during the build.
+Run `generate` after changing shared settings, then rebuild the affected firmware.
 
 ## MQTT and Homie 5
 
@@ -148,9 +160,18 @@ service or in the MQTT nodes.
 
 ## Generated files
 
-Treat `generated/` as build output. `check --generated` verifies it without writing.
-Regeneration lists created, updated and retired outputs and leaves unchanged files
-alone.
+Each PlatformIO project keeps its profiles next to its own sources. `check --generated`
+verifies the files without writing. Regeneration lists created, updated and retired
+outputs and leaves unchanged files alone.
+
+| Directory in a new stack              | Generated files                                                            |
+| ------------------------------------- | -------------------------------------------------------------------------- |
+| `core/generated/`                     | `platformio-core.ini` and `platformio-core-targets.py`                     |
+| `bridge/generated/`                   | `platformio-bridge.ini` and, with a broker, `platformio-bridge-targets.py` |
+| `generated/` at the installation root | The guide, deployment JSON, Node-RED flow and optional broker tools below  |
+
+If you started with just a Core, its files stay at the root when you add a Bridge.
+Projects with their own controller environments keep those bindings.
 
 - `README.generated.md` shows firmware paths and setup steps for your devices.
 - `lsh-stack-config.json` uses `lsh-stack-config/v3`. Import it into an existing LSH
@@ -160,8 +181,21 @@ alone.
   subscriptions from the options and device names.
 - `node-red-flow.json` is a complete disabled tab for new flows. Select the broker in
   both MQTT nodes before enabling it.
-- PlatformIO reads the INI fragments and scripts directly. Configuring a broker also
-  produces local OTA and verification helpers. Keep those files private.
+- Configuring a broker adds `bridge-ota.json`, `bridge-ota.py` and `bridge-verify.py`.
+  Keep those files private. The IDE needs a complete stack and PlatformIO running Python
+  3.11 or later to check the broker, public device IDs, serial settings, capacity and
+  complete profile assignments. After editing those settings, run `generate` and reopen
+  the project to refresh the OTA actions. A detached project can still build and upload
+  over USB.
+
+To work on one component, copy its whole PlatformIO directory including its `generated/`
+directory, scripts, local INI files and the Core ID lock where applicable. For a copy
+using published libraries leave out only `platformio.local.lsh.ini` among the INI files.
+To use local checkouts, restore their links and run `dev status` in the complete project
+first. Build the copied project directly with PlatformIO. It retains the last shared
+settings. If the serial link, firmware limits or network topics change, update the
+complete stack before copying again. Back up the entire installation to retain the
+deployment and OTA tools.
 
 ## Bridge uploads
 
@@ -190,6 +224,13 @@ after edits.
 Use `python lsh-stack.pyz ota panel --dry-run` to preview. A live upload restarts that
 Bridge. See [upload and verification commands](./COMMANDS.md#check-live-devices).
 
+The launcher and IDE copy each built image into a temporary directory. They check both
+the original and the copy before each send. Changes to the image or deployment during an
+update stop the batch. Read the summary before retrying. Check any device whose upload
+finished without verification and select only the remaining targets. The IDE's
+`lsh_ota_all` covers the active profile. The launcher's `ota --all` groups the selected
+devices by profile and builds each group separately.
+
 ## Existing Core projects
 
 If you already maintain `platformio.ini`, keep one environment per device and build
@@ -202,9 +243,11 @@ detected environments.
 ## Persistent overrides
 
 Keep personal settings beside the relevant `platformio.ini` in `platformio.local.ini`.
-The starter includes `platformio.local*.ini`. To change monitor speed for the Bridge,
-for example, put `monitor_speed = 115200` under `[env]` in this file. Match the baud
-rate of your firmware.
+The starter includes `platformio.local*.ini` after its generated profiles. Use
+`new my-home --annotated` or opt in during creation for commented examples. The examples
+leave effective settings unchanged. Normal generation preserves your notes. To change
+monitor speed for the Bridge, for example, put `monitor_speed = 115200` under `[env]` in
+this file. Match the baud rate of your firmware.
 
 Back up this file alongside your project. Only `platformio.local.lsh.ini` belongs to
 `dev local`. Keep custom `extra_scripts` on the base section that owns them so that the
@@ -229,8 +272,8 @@ profiles = ["workshop"]
 
 The first allowed profile is used for that Bridge by default. For Core profiles use
 `[[platformio.core_profiles]]` with `name`, `extends` and `default`. For boards with
-different wiring, omit the shared `board`, `rx_pin` and `tx_pin` and supply the board
-and both serial pin defines in each base section.
+different wiring, define separate PlatformIO base sections with their own board and UART
+pin flags. Keep the common compiler options and define each pin exactly once.
 
 For a custom pair, use base sections with the same prefix, for example
 `[workshop_release]` and `[workshop_debug]`. Reference those names in `extends` on the
@@ -242,10 +285,24 @@ profile. Device-specific `profiles` lists still apply to targeted commands.
 
 Keep timing and features in the Core TOML. The largest connected Core determines the
 shared Bridge capacity. To reserve extra room, use e.g. `CONFIG_MAX_ACTUATORS = "24U"`
-in `[bridge.defines]`. Use `build_flags = ["-Wall"]` in `[bridge]` for extra flags.
-Managed protocol, topic and capacity settings are checked separately. For custom Core
-build hooks use `platformio.core_extra_script`. Choose alternate toolchains or scripts
-in your PlatformIO base section.
+in `[bridge.defines]`. Use `build_flags = ["-Wall"]` in `[bridge]` for extra flags. For
+extra compiler options that only affect local builds, append to `[local]` in the
+relevant `platformio.local.ini`. Keep just one `flags` list. For example
+
+```ini
+[local]
+flags =
+    -Wconversion
+    -fstack-usage
+```
+
+The launcher checks the static flags inherited by each generated environment, including
+local INI files and `PLATFORMIO_BUILD_FLAGS`. Remove duplicate definitions and `-U`
+overrides of shared settings. Keep the serial contract in `lsh_devices.toml`, topics and
+Bridge limits in `lsh_stack.toml`, and UART pins in `[hardware]`. Custom scripts can
+change flags after the static check. Review their compiler commands before uploading.
+For custom Core build hooks use `platformio.core_extra_script`. Choose alternate
+toolchains or scripts in your PlatformIO base section.
 
 ## Local libraries
 

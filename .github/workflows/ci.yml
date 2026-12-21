@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: labodj/lsh-core
-          ref: &core-ref e2bef8552c0020a44db2cff65e8c9c040d90764d # lsh-core v6.0.0
+          ref: &core-ref 57f68dc15599f0c1981863bdcb176e156ef60e28 # lsh-core v7.0.0
           path: lsh-core
 
       - name: Set up Node.js
@@ -117,17 +117,15 @@ jobs:
           uv run --locked pytest tests/test_onboarding.py
           npm run demo
 
-      - name: Run quality gate
+      - name: Run quality checks and minimum-Python tests in parallel
         if: steps.changes.outputs.docs-only != 'true'
         working-directory: labo-smart-home
-        run: npm run check
-
-      - name: Test the minimum supported Python
-        if: steps.changes.outputs.docs-only != 'true'
-        working-directory: labo-smart-home
-        env:
-          UV_PROJECT_ENVIRONMENT: ${{ runner.temp }}/launcher-py311
-        run: uv run --locked --python 3.11 pytest
+        run: |
+          # The read-only Core subprocesses never populate the bytecode cache.
+          for version in 3.12 3.11; do
+            uv run --no-project --python "$version" python -m compileall -q ../lsh-core/tools
+          done
+          bash scripts/check_quality.sh
 
       - name: Validate example flows and offline coordinator commands
         working-directory: labo-smart-home
@@ -225,9 +223,16 @@ jobs:
           if-no-files-found: error
 
   desktop:
-    name: Portable launcher (Windows)
+    name: Portable launcher (${{ matrix.runner }})
     if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep the existing Windows release gate. Manual checks cover macOS as well.
+        runner:
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' &&
+          '["windows-latest","macos-latest"]' || '["windows-latest"]') }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

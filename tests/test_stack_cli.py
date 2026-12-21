@@ -37,16 +37,19 @@ def test_lsh_stack_new_uses_zipapp_launcher_command(
     output = capsys.readouterr().out
     readme = (project / "README.md").read_text(encoding="utf-8")
     stack_toml = (project / "lsh_stack.toml").read_text(encoding="utf-8")
-    launcher = "python lsh-stack.pyz"
     assert (project / "lsh-stack.pyz").read_bytes() == archive.read_bytes()
     assert str(archive) not in readme
-    assert f"{launcher} setup" in readme
-    assert f"{launcher} status" in readme
-    assert f"{launcher} doctor" in readme
-    assert f"- cd {command_arg(project)}" in output
+    for launcher in ("python3", "py -3", "python"):
+        assert readme.count(f"`{launcher} lsh-stack.pyz`") == 1
+    for command in ("setup", "status", "doctor", "commands"):
+        assert f"`{command}`" in readme
+    assert f"cd {command_arg(project)}\n" in output
+    assert output.rstrip().endswith(" lsh-stack.pyz")
     stack = tomllib.loads(stack_toml)
     assert (project / stack["core"]["devices"]).is_file()
-    assert stack["bridge"] == {"board": "esp32dev", "rx_pin": 16, "tx_pin": 17}
+    assert stack["bridge"] == {}
+    local = (project / "bridge/platformio.local.ini").read_text()
+    assert "[hardware]\nboard = esp32-s3-devkitc1-n16r2\nrx_pin = 16\ntx_pin = 17" in local
 
 
 def test_cli_help_shows_first_run_examples(
@@ -54,7 +57,8 @@ def test_cli_help_shows_first_run_examples(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The top-level help should teach the shortest successful path."""
-    monkeypatch.setattr(cli, "lsh_stack_command", lambda: "python ./lsh-stack.pyz")
+    monkeypatch.setattr(cli, "lsh_stack_command", lambda: "python3 renamed.pyz")
+    monkeypatch.setattr(cli, "starter_command", lambda: "python3 lsh-stack.pyz")
 
     with pytest.raises(SystemExit) as exc:
         cli.main(["--help"])
@@ -62,10 +66,11 @@ def test_cli_help_shows_first_run_examples(
     assert exc.value.code == 0
     output = capsys.readouterr().out
     assert "Typical flow:" in output
-    assert "python ./lsh-stack.pyz new my-home" in output
-    assert "python ./lsh-stack.pyz setup" in output
-    assert "python ./lsh-stack.pyz status" in output
-    assert "python ./lsh-stack.pyz ota --all --dry-run" in output
+    assert "python3 renamed.pyz new my-home" in output
+    assert "cd my-home\n  python3 lsh-stack.pyz\n" in output
+    assert "python3 lsh-stack.pyz status" in output
+    assert "python3 lsh-stack.pyz ota --all --dry-run" in output
+    assert "renamed.pyz" not in output.split("cd my-home")[1]
 
 
 def test_cli_subcommand_help_uses_current_launcher(

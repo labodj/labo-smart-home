@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from lsh_stack_config import __version__, cli, cli_runtime, development, scaffold, status
+from lsh_stack_config import __version__, cli, cli_runtime, development, launcher, scaffold, status
 from lsh_stack_config.commands import stack_command
 from lsh_stack_config.composer import compose_stack
 from lsh_stack_config.core_export import load_core_export
@@ -21,7 +21,7 @@ from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.models import JsonObject, StackConfig
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import write_output_tree
-from lsh_stack_config.scaffold_templates import CORE_BASELINE
+from lsh_stack_config.scaffold_templates import BRIDGE_BASELINE, CORE_BASELINE
 from test_stack_config import _core_export, _fake_tool, _starter_core_export
 
 
@@ -60,7 +60,12 @@ def test_status_identifies_generator_and_dependency_selection(
             source = root.parent / f"lsh-{name}"
             source.mkdir()
             (source / "library.json").write_text(
-                json.dumps({"version": "6.0.0", "name": source.name})
+                json.dumps(
+                    {
+                        "version": CORE_BASELINE if name == "core" else BRIDGE_BASELINE,
+                        "name": source.name,
+                    }
+                )
             )
             (source / "tools").mkdir()
             (source / "tools/generate_lsh_static_config.py").touch()
@@ -69,7 +74,7 @@ def test_status_identifies_generator_and_dependency_selection(
     report = status.render_stack_status(status.inspect_stack_status(config, root / "generated"))
     assert f"generator: lsh-stack {__version__}" in report
     assert f"generator path: {Path(status.__file__).parent}" in report
-    assert "launcher: python " in report
+    assert f"launcher: {launcher.python_command()} " in report
     assert f"core {'local' if core_local else 'release'}" in report
     assert f"bridge {'local' if bridge_local else 'release'}" in report
     assert "generated content: current" in report
@@ -110,7 +115,8 @@ def test_invalid_config_takes_priority_over_missing_outputs(
         status.inspect_stack_status(config, config.path.parent / "generated")
     )
     assert "configuration: invalid: unknown actuator: typo" in report
-    assert " doctor" in report.split("next action:\n")[1]
+    assert "lsh_devices.toml" in report.split("next action:\n")[1]
+    assert " generate" not in report.split("next action:\n")[1]
 
 
 @pytest.mark.parametrize(
@@ -161,16 +167,16 @@ def test_doctor_provides_repair_commands_for_custom_config_path(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The repair command keeps the current launcher and a quoted custom config."""
-    config, stack = configured_stack
+    config, _ = configured_stack
     config = replace(config, path=config.path.parent / "custom stack.toml")
-    monkeypatch.setattr(cli, "_compose", lambda _path: (config, stack))
-    (config.path.parent / "generated/platformio-core-targets.py").unlink()
+    monkeypatch.setattr(cli, "load_stack_config", lambda _: config)
+    (config.path.parent / "core/generated/platformio-core-targets.py").unlink()
     assert cli.main(["doctor", "--config", str(config.path)]) == 1
     output = capsys.readouterr().out
     assert output.count("generated files need attention:\n") == 1
-    assert "missing or unreadable generated/platformio-core-targets.py" in output
+    assert "missing or unreadable core/generated/platformio-core-targets.py" in output
     assert "generate --config 'custom stack.toml'" in output
-    assert "doctor --config 'custom stack.toml'" in output
+    assert "doctor --config" not in output
 
 
 def test_missing_explicit_generator_explains_override_recovery(
@@ -232,9 +238,10 @@ def test_lsh_stack_status_guides_fresh_project_without_core_generator(
     assert "core config: core/lsh_devices.toml (present)" in output
     assert "PlatformIO CLI: not available in this shell" in output
     assert "lsh-core generator: not installed yet" in output
-    assert "generated files: not verified (run setup)" in output
+    assert "generated files: not verified" in output
     assert "next action:" in output
-    assert " setup" in output
+    assert "install PlatformIO" in output
+    assert " setup" not in output
     assert "LSH stack composer" not in output
 
 
@@ -297,13 +304,13 @@ def test_lsh_stack_status_reports_ready_project_next_step(
     assert cli.main(["status"]) == 0
     stale = capsys.readouterr().out
     assert "older than configuration" in stale
-    assert "core build --all" in stale
+    assert "core build panel" in stale
     assert "cache" in stale
     bridge.unlink()
     assert cli.main(["status"]) == 0
     missing = capsys.readouterr().out.split("next action:\n")[1]
     assert "bridge build" in missing
-    assert "core build" in missing
+    assert "core build" not in missing
 
 
 def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
@@ -311,7 +318,7 @@ def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """Even with a core tool available, missing generated files should point to setup."""
+    """With a generator available, restore missing outputs before proposing a build."""
     project = tmp_path / "half-ready-installation"
     assert cli.main(["new", str(project), "--bridge"]) == 0
     capsys.readouterr()
@@ -339,8 +346,8 @@ def test_lsh_stack_status_prefers_guided_setup_when_generated_files_are_missing(
     assert "generated files: incomplete" in output
     assert "next action:" in output
     next_action = output.split("next action:\n", maxsplit=1)[1]
-    assert " setup" in next_action
-    assert " generate" not in next_action
+    assert " generate" in next_action
+    assert " setup" not in next_action
 
 
 def test_commands_keep_the_selected_installation(

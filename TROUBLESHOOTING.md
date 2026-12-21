@@ -8,9 +8,11 @@ For a local switch start at the controller, even if the project includes a Bridg
 
 ## First 60-Second Triage
 
-Start with `python lsh-stack.pyz status` in the installation folder. If it reports
-missing build tools, follow the suggested setup step. For stale generated files run
-`python lsh-stack.pyz generate` and repeat `python lsh-stack.pyz doctor`.
+Start with `python3 lsh-stack.pyz status` (Windows `py -3 lsh-stack.pyz status`) in the
+installation folder. Address the reported problem first. When a Core has lost automatic
+wire IDs, restore the indicated ID lock from backup. After `generate` inspect the
+project again before choosing which firmware to build. Run the local launcher without
+arguments for a single step with confirmation.
 
 Use `python lsh-stack.pyz core list` and `python lsh-stack.pyz explain panel`. Replace
 `panel` with your controller key. Compare the pins and actions with your wiring. Keep

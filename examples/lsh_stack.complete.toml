@@ -7,9 +7,7 @@ devices = "../../lsh-core/examples/multi-device-project/lsh_devices.toml"
 selected_devices = ["j1", "j2"]
 
 [bridge]
-board = "esp32dev"
-rx_pin = 16
-tx_pin = 17
+# Set board, rx_pin and tx_pin under [hardware] in the Bridge's platformio.local.ini.
 build_flags = ["-Wall"]
 
 [bridge.devices.j1]

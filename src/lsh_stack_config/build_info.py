@@ -10,6 +10,8 @@ from pathlib import Path
 
 from . import __version__
 from .errors import StackConfigError
+from .models import StackConfig
+from .platformio_utils import firmware_project
 from .template_updates import _atomic_write, _safe_path
 
 _HEADER = "Labo Smart Home | Last successful setup"
@@ -34,10 +36,11 @@ def _packages(output: str) -> list[str]:
     )
 
 
-def record_setup(root: Path, pio: list[str], binaries: list[Path]) -> None:
+def record_setup(config: StackConfig, pio: list[str], binaries: list[Path]) -> None:
     """This optional note must never turn a working build into a failed setup."""
     if not binaries or not all(path.is_file() for path in binaries):
         return
+    root = config.path.parent
     target = root / ".lsh-stack/build.txt"
     try:
         _safe_path(root, target)
@@ -54,7 +57,7 @@ def record_setup(root: Path, pio: list[str], binaries: list[Path]) -> None:
         ]
         for binary in binaries:
             env = binary.parent.name
-            folder = binary.parents[3]
+            folder = firmware_project(config, binary)
             packages = _packages(_query([*pio, "pkg", "list", "-d", str(folder), "-e", env]))
             lines.extend(("", f"[{env}]", *(packages or ["Package versions unavailable"])))
         target.parent.mkdir(exist_ok=True)

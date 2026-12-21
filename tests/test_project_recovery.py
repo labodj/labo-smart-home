@@ -1,5 +1,6 @@
 """Recovery, generator choice and rebuild hints at the public project boundary."""
 
+import hashlib
 import json
 import shutil
 from pathlib import Path
@@ -8,7 +9,9 @@ import pytest
 
 from lsh_stack_config import build_info, cli, cli_runtime, operations
 from lsh_stack_config.core_export import installed_lsh_core_tools
+from lsh_stack_config.core_inputs import BUILD_NOTE, build_note, wiring_hashes
 from lsh_stack_config.errors import StackConfigError
+from lsh_stack_config.models import CoreSettings, StackConfig
 from lsh_stack_config.scaffold_templates import CORE_BASELINE
 
 TOOL = Path(__file__).parents[2] / "lsh-core/tools/generate_lsh_static_config.py"
@@ -50,6 +53,60 @@ def test_schema_checked_before_any_writes(
 
 def _files(root: Path) -> dict[Path, tuple[bytes, int]]:
     return {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in root.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("mode", ["--core", "--bridge"])
+@pytest.mark.parametrize("source", ["cache", "explicit", "override", "rejected"])
+def test_template_upgrade_checks_the_pending_core(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, source: str
+) -> None:
+    """Only a pristine recorded template can migrate an obsolete release pin."""
+    root = tmp_path / "home"
+    monkeypatch.delenv("LSH_CORE_TOOL", raising=False)
+    assert cli.main(["new", str(root), mode]) == 0
+    monkeypatch.chdir(root)
+    project = root if mode == "--core" else root / "core"
+    ini = project / "platformio.ini"
+    current = ini.read_text()
+    old = current.replace(CORE_BASELINE, "6.0.0")
+    ini.write_text(old)
+    manifest = root / ".lsh-stack/templates.json"
+    data = json.loads(manifest.read_text())
+    relative = ini.relative_to(root).as_posix()
+    data["files"][relative] = hashlib.sha256(old.encode()).hexdigest()
+    manifest.write_text(json.dumps(data))
+    stale = project / ".pio/libdeps/test/lsh-core"
+    tool = stale / "tools/generate_lsh_static_config.py"
+    tool.parent.mkdir(parents=True)
+    tool.write_text("raise SystemExit('must not run')")
+    (stale / "library.json").write_text('{"name":"lsh-core","version":"6.0.0"}')
+    if source == "explicit":
+        monkeypatch.setenv("LSH_CORE_TOOL", str(TOOL))
+    elif source == "rejected":
+        monkeypatch.setenv("LSH_CORE_TOOL", str(tool))
+    elif source == "override":
+        (project / "platformio.local.old.ini").write_text(
+            "[common_base]\nlib_deps = labodj/lsh-core @ 6.0.0\n"
+        )
+    before = _files(root)
+    assert cli.main(["templates", "diff"]) == 1
+    assert _files(root) == before
+    if source in {"override", "rejected"}:
+        assert cli.main(["templates", "apply"]) == 2
+        assert _files(root) == before
+        return
+    assert cli.main(["templates", "apply"]) == 0
+    assert ini.read_text() == current
+    backups = list((root / ".lsh-stack/backups").glob(f"*/{relative}"))
+    assert len(backups) == 1
+    assert backups[0].read_text() == old
+    assert cli.main(["templates", "check"]) == 0
+    assert cli.main(["templates", "apply"]) == 0
+    assert all(
+        (path.read_bytes(), path.stat().st_mtime_ns) == content
+        for path, content in before.items()
+        if path not in {ini, manifest}
+    )
 
 
 @pytest.mark.parametrize(
@@ -240,23 +297,25 @@ def test_build_receipt_excludes_credentials(
             return "PlatformIO Core, version 6.2.0"
         return (
             "Platform atmelavr @ 5.3.0 (required: https://user:token@private.invalid/)\n"
-            "└── lsh-core @ 6.0.0 (required: symlink:///private/folder)\n"
+            f"└── lsh-core @ {CORE_BASELINE} (required: symlink:///private/folder)\n"
             "Do not copy this arbitrary line or password=secret"
         )
 
     monkeypatch.setattr(build_info, "_query", query)
-    firmware = tmp_path / ".pio/build/core_panel/firmware.hex"
+    source = tmp_path / "lsh_devices.toml"
+    config = StackConfig(path=source, core=CoreSettings(source))
+    firmware = tmp_path / "custom/core_panel/firmware.hex"
     firmware.parent.mkdir(parents=True)
     firmware.touch()
-    build_info.record_setup(tmp_path, ["pio"], [firmware])
+    build_info.record_setup(config, ["pio"], [firmware])
     receipt = tmp_path / ".lsh-stack/build.txt"
     contents = receipt.read_text()
-    for entry in ("PlatformIO 6.2.0", "atmelavr 5.3.0", "lsh-core 6.0.0"):
+    for entry in ("PlatformIO 6.2.0", "atmelavr 5.3.0", f"lsh-core {CORE_BASELINE}"):
         assert entry in contents
     for secret in ("user", "token", "private", "password", "secret"):
         assert secret not in contents
     receipt.write_text("keep my notes")
-    build_info.record_setup(tmp_path, ["pio"], [firmware])
+    build_info.record_setup(config, ["pio"], [firmware])
     assert receipt.read_text() == "keep my notes"
 
 
@@ -295,7 +354,8 @@ def test_changes_have_separate_destinations(
     monkeypatch.setattr(cli_runtime, "platformio_invocation", lambda: None)
     assert cli.main(["status"]) == 0
     offline = capsys.readouterr().out
-    assert offline.index("install PlatformIO") < offline.index("core build panel")
+    assert "install PlatformIO" in offline
+    assert "core build" not in offline
     assert cli.main(["generate"]) == 0
     deployment = root / "lsh_stack.toml"
     deployment.write_text(
@@ -313,11 +373,14 @@ def test_changes_have_separate_destinations(
     assert "bridge build" not in remote
     assert "core build" not in remote
     assert cli.main(["generate"]) == 0
-    deployment.write_text(deployment.read_text().replace("rx_pin = 16", "rx_pin = 18"))
+    deployment.write_text(
+        deployment.read_text().replace("[bridge]", '[bridge]\nbootstrap_request_interval = "2s"')
+    )
     assert cli.main(["status"]) == 0
     bridge = capsys.readouterr().out
-    assert "bridge build" in bridge
-    assert "install PlatformIO" in bridge
+    assert " generate" in bridge
+    assert "bridge build" not in bridge
+    assert "install PlatformIO" not in bridge
     assert "core build" not in bridge
     assert "standalone Coordinator" not in bridge
     assert "Import Stack Config" not in bridge
@@ -388,6 +451,11 @@ def test_shared_lock_does_not_make_a_local_edit_global(
     assert "bridge build" not in report
     assert _files(root) == before
     assert cli.main(["generate"]) == 0
+    for key, digest in wiring_hashes(source).items():
+        binary = source.parent / f".pio/build/core_{key}/firmware.hex"
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b"compiled")
+        binary.with_name(BUILD_NOTE).write_text(build_note(digest, binary))
     source.write_text(
         source.read_text() + '[devices.hall.actuators.desk]\npin="R1"\n'
         '[devices.hall.buttons.wall]\npin="A0"\n'
@@ -446,11 +514,19 @@ def test_status_builds_only_assigned_profile(
     firmware = root / "core/.pio/build/core_panel/firmware.hex"
     firmware.parent.mkdir(parents=True)
     firmware.touch()
-    for rx in (16, 18):
-        config.write_text(config.read_text().replace("rx_pin = 16", f"rx_pin = {rx}"))
+    initial = config.read_text()
+    for header in ("[bridge]", '[bridge]\nbootstrap_request_interval = "350ms"'):
+        config.write_text(initial.replace("[bridge]", header))
         capsys.readouterr()
         assert cli.main(["status"]) == 0
         output = capsys.readouterr().out
+        if header != "[bridge]":
+            assert " generate" in output
+            assert "bridge build" not in output
+            assert cli.main(["generate"]) == 0
+            capsys.readouterr()
+            assert cli.main(["status"]) == 0
+            output = capsys.readouterr().out
         assert "bridge build --profile=debug" in output
         assert "--profile=release" not in output
 
