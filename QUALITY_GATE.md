@@ -240,7 +240,9 @@ and any registry checks pass, then verifies GitHub's immutable record.
 
 - For npm, keep trusted publishing assigned to the repository's `ci.yaml` workflow. The
   job verifies the exact tarball and npm's provenance signature against the same
-  workflow, tag and commit. Publish the exact library version before its Node-RED node.
+  workflow, tag and commit. After publishing, the job polls for the version and then for
+  its provenance, allowing up to ten minutes per lookup. Only reads are retried. Publish
+  the exact library version before its Node-RED node.
 - Core, Bridge and Homie upload the tested library archive to PlatformIO. A clean
   installation must match every packaged file, allowing for registry compression and the
   installer's own `.piopm` metadata.

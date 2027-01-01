@@ -19,6 +19,10 @@ from release import Release, require
 NPM = "https://registry.npmjs.org"
 PLATFORMIO = "https://api.registry.platformio.org/v3/packages"
 PROVENANCE = "https://slsa.dev/provenance/v1"
+# npm can acknowledge a publish several minutes before the public version
+# and its provenance are indexed. Each lookup gets one immediate read and
+# up to ten minutes of polling. The publish command stays outside the loop.
+NPM_INDEX_ATTEMPTS = 41
 
 
 def metadata(url):
@@ -98,7 +102,7 @@ def npm(release, name, version, archive):
             env=env,
             timeout=180,
         )
-        published = wait_for(lambda: metadata(url))
+        published = wait_for(lambda: metadata(url), attempts=NPM_INDEX_ATTEMPTS)
     require(published["name"] == name and published["version"] == version, "Unexpected npm version")
     with archive.open("rb") as stream:
         integrity = base64.b64encode(hashlib.file_digest(stream, "sha512").digest()).decode()
@@ -106,7 +110,8 @@ def npm(release, name, version, archive):
     # Verify the registry's own signature, even on a retry of an existing version.
     with TemporaryDirectory() as temp:
         bundle = Path(temp) / "provenance.json"
-        bundle.write_text(json.dumps(wait_for(lambda: npm_proof(name, version))), encoding="utf-8")
+        proof = wait_for(lambda: npm_proof(name, version), attempts=NPM_INDEX_ATTEMPTS)
+        bundle.write_text(json.dumps(proof), encoding="utf-8")
         release.verify_build(archive, str(bundle), algorithm="sha512")
 
 

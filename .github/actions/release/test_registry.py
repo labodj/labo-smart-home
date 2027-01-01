@@ -77,9 +77,18 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(self.source.verify_build.call_count, 2)
         self.assertEqual(self.source.verify_build.call_args.kwargs["algorithm"], "sha512")
 
+    def test_slow_npm_indexing_retries_only_the_reads(self):
+        # Both endpoints can return 404 beyond the old 135-second window.
+        delay = [None] * 12
+        self.meta.side_effect = [None] + delay + [self.info] + delay + [self.proof]
+        registry.npm(self.source, "example", self.version, self.npm)
+        self.run.assert_called_once()
+        self.source.verify_build.assert_called_once()
+
     def test_wrong_tarball_missing_proof_or_wrong_provenance(self):
         bad = dict(self.info, dist={"integrity": "wrong"})
-        self.meta.side_effect = [bad, self.info] + [None] * 10 + [self.info, self.proof]
+        missing = [None] * registry.NPM_INDEX_ATTEMPTS
+        self.meta.side_effect = [bad, self.info] + missing + [self.info, self.proof]
         self.source.verify_build.side_effect = ValueError("Invalid provenance")
         for reason in ("Different npm tarball", "timed out", "Invalid provenance"):
             with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, reason):
