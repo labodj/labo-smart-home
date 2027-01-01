@@ -27,12 +27,16 @@ def gh(*args):
     return subprocess.check_output(["gh", *args], text=True, timeout=90)
 
 
+class PendingRelease(ValueError):
+    """GitHub acknowledged a write, but its read API still reports an older state."""
+
+
 def retry(command, attempts=6):
-    """Retry reads only. GitHub may still be indexing a new attestation."""
+    """Retry reads only. Invalid identities, assets and digests fail immediately."""
     for attempt in range(attempts):
         try:
             return command()
-        except subprocess.CalledProcessError:
+        except (PendingRelease, subprocess.CalledProcessError):
             if attempt == attempts - 1:
                 raise
             time.sleep(5 * (attempt + 1))
@@ -171,6 +175,13 @@ class Release:
         require(len(matches) <= 1, "Multiple releases for this tag")
         return matches[0] if matches else None
 
+    def created_draft(self):
+        release = self.find()
+        if release is None:
+            raise PendingRelease("New draft is not yet visible in the releases list")
+        require(release["draft"], "Expected the new release to be a draft")
+        return release
+
     def release_notes(self, files):
         """Include a copyable check for the exact build, even without curated notes."""
         notes = Path(".github/releases") / (self.tag + ".md")
@@ -226,26 +237,33 @@ gh attestation verify "$file" -R "$repo" --deny-self-hosted-runners \\
             if "-" in self.tag:
                 args.append("--prerelease")
             gh(*args)
-            release = self.find()
-            require(release and release["draft"], "Cannot locate the new draft")
+            # The first list request after creation can still omit the new draft.
+            # Wait for the same lookup used by the uploader. Never repeat creation.
+            release = retry(self.created_draft)
         missing = validate_assets(release, files, partial=True)
         if missing:
             gh("release", "upload", self.tag, "--repo", self.repo, *map(str, missing))
         self.check_release(release["id"], files)
         return release["id"]
 
-    def check_release(self, release_id, files):
-        release = self.api(f"releases/{release_id}")
-        require(release["tag_name"] == self.tag, "Release tag changed")
-        validate_assets(release, files)
-        return release
+    def check_release(self, release_id, files, *, published=False):
+        def read():
+            release = self.api(f"releases/{release_id}")
+            require(release["tag_name"] == self.tag, "Release tag changed")
+            if validate_assets(release, files, partial=True):
+                raise PendingRelease("Uploaded files are not yet visible on the draft")
+            if published and release["draft"]:
+                raise PendingRelease("Publication is not yet visible")
+            return release
+
+        return retry(read)
 
     def publish(self, files, release_id):
         self.verify_tag()
         release = self.check_release(release_id, files)
         if release["draft"]:
             self.api(f"releases/{release_id}", "--method", "PATCH", "-F", "draft=false")
-        self.verify_published(self.check_release(release_id, files), files)
+        self.verify_published(self.check_release(release_id, files, published=True), files)
 
     def verify_published(self, release, files):
         require(not release["draft"], "Release is still a draft")

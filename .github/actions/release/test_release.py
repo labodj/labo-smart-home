@@ -223,6 +223,49 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(sum("verify-asset" in c for c in calls), 4)
         self.assertEqual(sum("--bundle" in c for c in calls), 4)
 
+    @patch("release.time.sleep")
+    def test_delayed_visibility_never_repeats_a_write(self, sleep):
+        pending = {"draft", "files", "published"}
+
+        def delayed(*args):
+            response = self.github(*args)
+            if args[0] != "api" or "PATCH" in args:
+                return response
+            if "releases?" in args[1] and self.exists and "draft" in pending:
+                pending.remove("draft")
+                return "[[]]"
+            if args[1].endswith("/releases/7"):
+                if "files" in pending:
+                    pending.remove("files")
+                    return json.dumps(dict(self.draft, assets=[]))
+                if not self.draft["draft"] and "published" in pending:
+                    pending.remove("published")
+                    return json.dumps(dict(self.draft, draft=True, immutable=False))
+            return response
+
+        self.gh.side_effect = delayed
+        SOURCE.publish(self.files, SOURCE.stage(self.files, "proof"))
+        self.assertFalse(pending)
+        self.assertEqual(sleep.call_count, 3)
+        for operation in ("create", "upload", "PATCH"):
+            self.assertEqual(sum(operation in c.args for c in self.gh.call_args_list), 1)
+
+    @patch("release.time.sleep")
+    def test_missing_draft_times_out_without_creating_another(self, sleep):
+        with patch.object(release.Release, "find", return_value=None):
+            with self.assertRaises(release.PendingRelease):
+                SOURCE.stage(self.files, "proof")
+        self.assertEqual(sleep.call_count, 5)
+        self.assertEqual(sum("create" in c.args for c in self.gh.call_args_list), 1)
+        self.assertFalse(any("upload" in c.args for c in self.gh.call_args_list))
+
+    @patch("release.time.sleep")
+    def test_unexpected_content_is_not_treated_as_indexing_delay(self, sleep):
+        self.draft["assets"] = [dict(asset(self.a), digest="different")]
+        with self.assertRaisesRegex(ValueError, "Different asset"):
+            SOURCE.check_release(7, self.files)
+        sleep.assert_not_called()
+
     def test_published_retry_only_verifies(self):
         self.exists = True
         self.draft.update(draft=False, immutable=True, assets=list(map(asset, self.files)))
