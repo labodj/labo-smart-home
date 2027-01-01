@@ -32,6 +32,7 @@ from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.paths import stack_config_path
 from lsh_stack_config.render import generated_file_problems, write_output_tree
 from lsh_stack_config.render_node_red import node_red_settings, render_node_red_flow
+from lsh_stack_config.scaffold_templates import BRIDGE_BASELINE
 from test_stack_config import _core_export, _fake_tool, _inspect_export
 
 
@@ -237,7 +238,9 @@ def test_passive_diagnostics_reuses_installed_tool(
         / "bridge/.pio/libdeps/bridge_littlefs/lsh-bridge/tools/mqtt_diagnostics.py"
     )
     tool.parent.mkdir(parents=True)
-    (tool.parent.parent / "library.json").write_text('{"name":"lsh-bridge","version":"4.0.0"}')
+    (tool.parent.parent / "library.json").write_text(
+        json.dumps({"name": "lsh-bridge", "version": BRIDGE_BASELINE})
+    )
     tool.touch()
     calls = []
     monkeypatch.setattr(
@@ -1225,7 +1228,9 @@ def test_option_like_key_and_public_id_are_passed_as_data(
         / "bridge/.pio/libdeps/bridge_release/lsh-bridge/tools/mqtt_diagnostics.py"
     )
     tool.parent.mkdir(parents=True)
-    (tool.parent.parent / "library.json").write_text('{"name":"lsh-bridge","version":"4.0.0"}')
+    (tool.parent.parent / "library.json").write_text(
+        json.dumps({"name": "lsh-bridge", "version": BRIDGE_BASELINE})
+    )
     tool.touch()
     assert cli.main(["bridge", "diagnose", "--dry-run", "--", "-cabinet"]) == 0
     assert "-- --help" in capsys.readouterr().out

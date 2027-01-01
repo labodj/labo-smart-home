@@ -16,14 +16,14 @@ from lsh_stack_config.development import switch_dependencies
 from lsh_stack_config.errors import StackConfigError
 from lsh_stack_config.parser import load_stack_config
 from lsh_stack_config.render import _helper
-from lsh_stack_config.scaffold_templates import BRIDGE_BASELINE, CORE_BASELINE
+from lsh_stack_config.scaffold_templates import BRIDGE_BASELINE, CORE_BASELINE, HOMIE_BASELINE
 
 
 def _local_repositories(root: Path) -> Path:
     for name, version in (
         ("lsh-core", CORE_BASELINE),
         ("lsh-bridge", BRIDGE_BASELINE),
-        ("homie-esp8266", "4.2.1"),
+        ("homie-esp8266", HOMIE_BASELINE),
     ):
         path = root / name
         path.mkdir(parents=True)

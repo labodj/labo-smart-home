@@ -61,7 +61,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: labodj/lsh-core
-          ref: &core-ref 57f68dc15599f0c1981863bdcb176e156ef60e28 # lsh-core v7.0.0
+          ref: &core-ref 427d5553534a504e4cae17c705b626dcfe5eb680 # lsh-core v7.0.1
           path: lsh-core
 
       - name: Set up Node.js

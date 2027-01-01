@@ -14,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 from lsh_stack_config import cli, scaffold
+from lsh_stack_config.scaffold_templates import HOMIE_BASELINE
 
 CORE = Path(__file__).resolve().parents[2] / "lsh-core"
 GENERATOR = CORE / "tools/generate_lsh_static_config.py"
@@ -82,6 +83,7 @@ def test_annotated_build_equivalence(prepared: Path, tmp_path: Path) -> None:
         assert files.keys() == annotated.keys()
         assert all(files[path][0] == annotated[path][0] for path in files)
     ini = (other / "bridge/platformio.local.ini").read_text()
+    assert f"Homie {HOMIE_BASELINE}." in ini
     assert "HOMIE_RESET erases" in ini
     assert "-D HOMIE_RESET" not in ini
     assert "CONFIG_STATE_REFRESH_TIMEOUT_MS" in (other / "lsh_stack.toml").read_text()

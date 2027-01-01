@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from .scaffold_templates import HOMIE_BASELINE
+
 # Keep these tables ahead of the first device. The last button must remain
 # the current TOML table for actions appended by the quick-start guide.
 CORE_OPTIONS = """# Core 7 on Controllino Maxi. Uncomment only deliberate overrides.
@@ -139,7 +141,7 @@ BRIDGE_OPTIONS = """# The Core supplies CONFIG_MSG_PACK_ARDUINO, CONFIG_ARDCOM_S
 # CONFIG_MQTT_QOS_STATE (1), CONFIG_MQTT_QOS_EVENTS (2), CONFIG_MQTT_QOS_BRIDGE (1).
 """
 
-BRIDGE_LOCAL = r"""
+BRIDGE_LOCAL = rf"""
 ; Local additions for release and debug. The base already selects Homie 5,
 ; LittleFS and the serial pins. Debug adds LSH_DEBUG and CORE_DEBUG_LEVEL=2.
 ; HOMIE_RESET erases stored settings. Only define it deliberately in a recovery build.
@@ -150,7 +152,7 @@ flags =
     ; CONFIG_HOMIE_FIRMWARE_VERSION comes from lsh-bridge. Name and brand can change.
     ; -D CONFIG_HOMIE_FIRMWARE_NAME=\"lsh-homie\"
     ; -D CONFIG_HOMIE_BRAND=\"LaboSmartHome\"
-    ; Homie 4.2.1. Queue limits affect RAM. Preallocation changes the
+    ; Homie {HOMIE_BASELINE}. Queue limits affect RAM. Preallocation changes the
     ; default maximum payload from 4096 to 512 bytes.
     ; -D HOMIE_PENDING_MQTT_MESSAGE_QUEUE_SIZE=16U
     ; -D HOMIE_PENDING_MQTT_MESSAGE_PREALLOCATED=0

@@ -8,8 +8,9 @@ from importlib.resources import files as package_files
 
 from .platformio_utils import BRIDGE_INI, CORE_INI
 
-CORE_BASELINE = "7.0.0"
-BRIDGE_BASELINE = "4.0.0"
+CORE_BASELINE = "7.0.1"
+BRIDGE_BASELINE = "4.0.1"
+HOMIE_BASELINE = "4.2.2"
 
 
 @dataclass(frozen=True)
@@ -143,7 +144,7 @@ lib_ldf_mode = deep
 lib_compat_mode = strict
 lib_deps =
     ESP32Async/AsyncTCP @ 3.6.1
-    labodj/homie-v5 @ 4.2.1
+    labodj/homie-v5 @ {HOMIE_BASELINE}
     labodj/lsh-bridge @ {BRIDGE_BASELINE}
 build_unflags =
     -std=gnu++11 -std=gnu++17 -std=gnu++20 -std=gnu++23
