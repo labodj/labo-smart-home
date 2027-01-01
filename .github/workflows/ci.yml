@@ -83,7 +83,7 @@ jobs:
           grep -Fxq "version: \"$version\"" CITATION.cff
 
       - name: Install uv
-        run: python3 -m pip install uv==0.13.15
+        run: python3 -m pip install uv==0.14.0
 
       - name: Cache uv
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -251,7 +251,7 @@ jobs:
       - name: Build, move and extend a project without firmware tools
         working-directory: labo-smart-home
         run: |
-          python -m pip install uv==0.13.15
+          python -m pip install uv==0.14.0
           uv run --locked pytest tests/test_portable_launcher.py
 
   release:
@@ -292,7 +292,7 @@ jobs:
           digest-mismatch: error
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
         with:
           name: labo-smart-home ${{ github.ref_name }}
           body_path: ${{ hashFiles(env.RELEASE_NOTES) && env.RELEASE_NOTES || '' }}
