@@ -197,3 +197,71 @@ dependencies and phase timings in the job summary. The Bridge repository tests z
 capacity in the full matrix. On tags it reports matching build inputs from a recent
 successful push for the same commit, then builds every profile regardless of the
 comparison.
+
+## Verify a download
+
+Open the [release](https://github.com/labodj/labo-smart-home/releases) for your version.
+For releases marked **Immutable**, use a recent [GitHub CLI](https://cli.github.com/)
+and run the commands under **Verify the download** in the release notes. The commands
+include the actual repository, tag, filename and commit. Run them in the download folder
+before opening the file. Change `file` if you picked a different attachment.
+
+1. `gh release verify` checks GitHub's signed record of the tag, commit and assets.
+2. `gh release verify-asset` checks your copy against that record.
+3. `gh attestation verify` checks the build signature, the exact workflow and source
+   revision, the tag and the use of a GitHub-hosted runner.
+
+If a check fails, stop and confirm the filename and version. Older releases predate
+these checks. Use the named attachments for verification. GitHub generates the two
+automatic source downloads separately. These checks identify the origin of the file.
+Review the linked source and workflow to assess what the build does.
+
+### Maintaining the release workflows
+
+The [release action](./.github/actions/release/action.yml) runs in each project's own
+tag workflow. Other repositories pin it to a reviewed commit of this repository. When
+updating it, run `npm run check:release`, review the diff, wait for the main CI to pass
+and update the full SHA in each caller. The release tooling is independent of local
+builds, firmware and installed packages.
+
+Before the first release or after a repository transfer, an administrator should run
+`gh api repos/OWNER/REPO/immutable-releases --jq .enabled` and confirm `true`. Keep the
+default branch protected against forced pushes and deletion. Protect existing `v*` tags
+from updates and deletion. Require full commit SHAs for external Actions. Commit release
+notes and the matching version, including `CITATION.cff`, on the default branch. Wait
+for a successful push run on that exact commit before pushing the version tag. Homie
+uses `develop` and `ci.yml` for this check, Async MQTT uses `master`, and the other
+repositories use `main`.
+
+Tag jobs run the full checks. A separate job downloads the tested files, checks the
+inventory and verifies build attestations before staging a draft. The publishing job is
+the only job with release write access. It publishes the draft once the expected files
+and any registry checks pass, then verifies GitHub's immutable record.
+
+- For npm, keep trusted publishing assigned to the repository's `ci.yaml` workflow. The
+  job verifies the exact tarball and npm's provenance signature against the same
+  workflow, tag and commit. Publish the exact library version before its Node-RED node.
+- Core, Bridge and Homie upload the tested library archive to PlatformIO. A clean
+  installation must match every packaged file, allowing for registry compression and the
+  installer's own `.piopm` metadata.
+- If indexing or a service fails, use **Re-run failed jobs** to retain the original
+  build. A retry can add missing files to the draft. It checks files already present and
+  never overwrites them. Investigate different or incomplete files before retrying.
+  Registry publication and GitHub publication are separate operations. A registry
+  version may already be available while GitHub still has a draft.
+- Correct a published binary by shipping a new version. Release notes can be corrected
+  separately. Keep the existing tag and assets intact.
+
+### Optional personal signatures
+
+The build and release signatures work independently of a maintainer's personal key. To
+add personal signatures,
+[configure a signing key](https://docs.github.com/en/authentication/managing-commit-signature-verification)
+and register its public key for signing with GitHub. Use `git commit -S` for the version
+commit and `git tag -s vX.Y.Z -m "Release vX.Y.Z"` after its successful CI run. Check
+the signatures locally with `git verify-commit HEAD` and `git verify-tag vX.Y.Z`.
+
+To require GitHub verification of both objects for future releases, set the repository
+Actions variable `LSH_REQUIRE_SIGNATURES` to `true` only after confirming the key works.
+Leave it unset or `false` for the default behavior. This checks verified signatures
+without restricting them to a particular key. No personal private key belongs in CI.

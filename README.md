@@ -39,8 +39,9 @@ hardware. This example uses a Controllino Maxi.
    [Check your setup on Windows, macOS or Linux](./GETTING_STARTED.md#check-your-tools).
 2. Save the setup tool
    [lsh-stack.pyz](https://github.com/labodj/labo-smart-home/releases/latest/download/lsh-stack.pyz)
-   in an empty folder. Open a terminal there. In VS Code, open the folder and choose
-   **Terminal → New Terminal**.
+   in an empty folder. For an immutable release you can
+   [verify the launcher](./QUALITY_GATE.md#verify-a-download) before running it. Open a
+   terminal there. In VS Code, open the folder and choose **Terminal → New Terminal**.
 3. Start the guided setup with the command for your computer.
 
 | System               | Command                             |

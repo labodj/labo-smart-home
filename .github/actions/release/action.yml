@@ -1,0 +1,89 @@
+name: Publish a verified LSH release
+description:
+  Attest the tested files, stage a draft, check the registry and publish once.
+inputs:
+  files:
+    description:
+      Exact filenames under RUNNER_TEMP/release-assets, separated by whitespace. Use
+      {version} for the tag without v.
+    required: true
+  branch-workflow:
+    description:
+      Filename of the default-branch workflow if it differs from this workflow.
+    required: false
+  registry:
+    description: Optional second destination (npm or platformio).
+    default: github
+  platformio-owner:
+    description: PlatformIO owner, defaults to the GitHub owner.
+    required: false
+  platformio-token:
+    description: Only used by the PlatformIO publishing step.
+    required: false
+  require-signatures:
+    description:
+      Set true to require a verified source commit and a verified annotated tag.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Check source, branch CI and release inventory
+      id: source
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_FILES: ${{ inputs.files }}
+        RELEASE_REGISTRY: ${{ inputs.registry }}
+        BRANCH_WORKFLOW: ${{ inputs.branch-workflow }}
+        REQUIRE_SIGNATURES: ${{ inputs.require-signatures }}
+      run: python3 -I "$GITHUB_ACTION_PATH/release.py" check
+
+    - name: Validate the registry package before signing
+      if: inputs.registry != 'github'
+      shell: bash
+      env:
+        RELEASE_REGISTRY: ${{ inputs.registry }}
+      run: python3 -Es "$GITHUB_ACTION_PATH/registry.py" check
+
+    - name: Attest the exact files from the testing jobs
+      id: provenance
+      if: steps.source.outputs.published != 'true'
+      uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+      with:
+        subject-path: ${{ runner.temp }}/release-assets/*
+        create-storage-record: false
+
+    - name: Verify the build attestation and stage missing files
+      id: draft
+      if: steps.source.outputs.published != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_FILES: ${{ inputs.files }}
+        BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+      run: python3 -I "$GITHUB_ACTION_PATH/release.py" stage
+
+    - name: Publish and verify the npm tarball
+      if: steps.source.outputs.published != 'true' && inputs.registry == 'npm'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: python3 -Es "$GITHUB_ACTION_PATH/registry.py" npm
+
+    - name: Publish and verify the PlatformIO package
+      if: steps.source.outputs.published != 'true' && inputs.registry == 'platformio'
+      shell: bash
+      env:
+        PLATFORMIO_AUTH_TOKEN: ${{ inputs.platformio-token }}
+        PLATFORMIO_PACKAGE_OWNER: ${{ inputs.platformio-owner }}
+      run: python3 -Es "$GITHUB_ACTION_PATH/registry.py" platformio
+
+    - name: Publish the complete draft and verify GitHub's immutable release
+      if: steps.source.outputs.published != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_FILES: ${{ inputs.files }}
+        RELEASE_ID: ${{ steps.draft.outputs.release-id }}
+      run: python3 -I "$GITHUB_ACTION_PATH/release.py" publish

@@ -255,22 +255,21 @@ jobs:
           uv run --locked pytest tests/test_portable_launcher.py
 
   release:
-    name: Publish GitHub Release
+    name: Publish verified release
     needs: [quality, firmware, desktop]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
-      contents: write
       actions: read
-
-    env:
-      RELEASE_NOTES: labo-smart-home/.github/releases/${{ github.ref_name }}.md
+      contents: write
+      id-token: write
+      attestations: write
     steps:
-      - name: Checkout labo-smart-home
+      - name: Check out the tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          path: labo-smart-home
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up Python
@@ -278,33 +277,55 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Verify the tag and the successful main build
-        working-directory: labo-smart-home
+      - name: Verify the launcher version and main build
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash scripts/check_release.sh
 
-      - name: Download tested launcher
+      - name: Download launcher
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: launcher-${{ github.sha }}
-          path: labo-smart-home/dist
+          path: ${{ runner.temp }}/release-assets
           digest-mismatch: error
 
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3
+      - name: Attest the tested files and publish the complete draft
+        uses: ./.github/actions/release
         with:
-          name: labo-smart-home ${{ github.ref_name }}
-          body_path: ${{ hashFiles(env.RELEASE_NOTES) && env.RELEASE_NOTES || '' }}
-          generate_release_notes: true
-          files: labo-smart-home/dist/lsh-stack.pyz
+          files: lsh-stack.pyz
+          require-signatures: ${{ vars.LSH_REQUIRE_SIGNATURES }}
 
-      - name: Check the downloadable release launcher
+  smoke-release:
+    name: Test the public launcher without write permissions
+    needs: release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: "3.12"
+
+      - name: Download launcher
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: launcher-${{ github.sha }}
+          path: ${{ runner.temp }}/release-assets
+          digest-mismatch: error
+
+      - name: Compare the public download with the tested launcher
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern lsh-stack.pyz --dir "$RUNNER_TEMP"
-          cmp labo-smart-home/dist/lsh-stack.pyz "$RUNNER_TEMP/lsh-stack.pyz"
+          cmp "$RUNNER_TEMP/release-assets/lsh-stack.pyz" "$RUNNER_TEMP/lsh-stack.pyz"
+          gh release verify-asset "$GITHUB_REF_NAME" "$RUNNER_TEMP/lsh-stack.pyz" --repo "$GITHUB_REPOSITORY"
+
+      - name: Create a project from the public launcher
+        run: |
           cd "$RUNNER_TEMP"
           python lsh-stack.pyz new release-smoke --core
           cd release-smoke

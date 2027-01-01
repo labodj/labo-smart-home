@@ -16,6 +16,9 @@
 !schemas/
 !schemas/lsh_stack.schema.json
 !.github/
+!.github/actions/
+!.github/actions/release/
+!.github/actions/release/action.yml
 !.github/workflows/
 !.github/workflows/ci.yml
 !.github/workflows/compatibility.yml
